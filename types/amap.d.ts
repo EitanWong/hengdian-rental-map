@@ -8,7 +8,7 @@ declare module "@amap/amap-jsapi-loader" {
     on(event: string, handler: () => void): void;
     setExtData(data: Record<string, unknown>): void;
     getExtData(): Record<string, unknown>;
-    setContent(content: string): void;
+    setContent(content: string | HTMLElement): void;
   }
 
   export interface AMapMap {

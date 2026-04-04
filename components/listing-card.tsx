@@ -55,8 +55,8 @@ export function ListingCard({
             backgroundColor: selected ? "rgba(255,255,255,0.14)" : `${riskTone(listing.riskLevel)}22`,
             color: selected ? "#fff" : riskTone(listing.riskLevel),
           }}
-        >
-          匹配 {listing.personalizedScore ?? listing.score}
+      >
+          AI {listing.personalizedScore ?? listing.aiFitScore ?? listing.score}
         </div>
       </div>
 

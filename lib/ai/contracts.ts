@@ -7,6 +7,7 @@ import type {
 
 export type AiTaskKind =
   | "interpret_listing"
+  | "analyze_selected_listing"
   | "compare_listings"
   | "recommend_shortlist"
   | "generate_viewing_checklist";
@@ -71,6 +72,86 @@ export interface ViewingChecklistResult {
   niceToVerify: string[];
   riskLevel: RiskLevel;
   meta: AiOutputMeta;
+}
+
+export interface PortfolioShortlistItem {
+  listingId: string;
+  fitScore: number;
+  verdict: "strong_match" | "good_option" | "watchlist";
+  reason: string;
+  cautions: string[];
+}
+
+export interface PortfolioListingScore {
+  listingId: string;
+  fitScore: number;
+  verdict: "strong_match" | "good_option" | "watchlist";
+  reason: string;
+  pageSignals: string[];
+}
+
+export interface PortfolioRegionInsight {
+  region: string;
+  summary: string;
+  opportunity: string;
+  caution: string;
+}
+
+export interface PortfolioAnalysisResult {
+  summary: string;
+  marketSignals: string[];
+  selectionStrategy: string[];
+  budgetAdvice: string;
+  listingScores: PortfolioListingScore[];
+  shortlist: PortfolioShortlistItem[];
+  regionInsights: PortfolioRegionInsight[];
+  riskChecks: string[];
+  meta: AiOutputMeta;
+}
+
+export interface ListingRoutePlan {
+  mode: "walking" | "driving";
+  distanceMeters: number;
+  durationSeconds: number;
+  distanceText: string;
+  durationText: string;
+}
+
+export interface ListingRouteInsight {
+  targetId: string;
+  targetName: string;
+  targetAddress: string;
+  rationale: string;
+  walking: ListingRoutePlan | null;
+  driving: ListingRoutePlan | null;
+}
+
+export interface SelectedListingAnalysisResult {
+  title: string;
+  summary: string;
+  sourceInsight: string;
+  locationInsight: string;
+  thinkingSteps: string[];
+  routeHighlights: string[];
+  strengths: string[];
+  risks: string[];
+  recommendation: string;
+  routeContext: ListingRouteInsight[];
+  meta: AiOutputMeta;
+}
+
+export type SelectedListingAnalysisStage =
+  | "page"
+  | "geo"
+  | "route"
+  | "model"
+  | "finalize";
+
+export interface SelectedListingAnalysisProgress {
+  stage: SelectedListingAnalysisStage;
+  progress: number;
+  label: string;
+  detail: string;
 }
 
 export interface DecisionContext {
