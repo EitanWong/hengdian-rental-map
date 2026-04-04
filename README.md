@@ -63,3 +63,12 @@ If `AMAP_SERVER_KEY` is missing, the pipeline falls back to deterministic synthe
 - `pnpm ingest`
 - `pnpm test`
 - `pnpm test:e2e`
+
+## Repository Workflow
+
+- `main` is the protected production branch
+- `develop` is the protected integration branch
+- new work should use `feature/*`, `fix/*`, `hotfix/*`, or `chore/*` branches
+- pull requests should target `develop` by default
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full branching and PR process.

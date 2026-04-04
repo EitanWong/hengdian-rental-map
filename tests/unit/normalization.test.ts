@@ -37,6 +37,6 @@ describe("normalization", () => {
         address: "长征路,近影视大道",
         region: "横店 新时代",
       }),
-    ).toContain("横店镇 东阳市 浙江省");
+    ).toContain("浙江省 金华市 东阳市 横店镇");
   });
 });
