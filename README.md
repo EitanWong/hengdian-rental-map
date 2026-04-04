@@ -72,3 +72,9 @@ If `AMAP_SERVER_KEY` is missing, the pipeline falls back to deterministic synthe
 - pull requests should target `develop` by default
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full branching and PR process.
+
+## Planning Docs
+
+- [docs/README.md](./docs/README.md)
+- [docs/architecture/ai-decision-engine.md](./docs/architecture/ai-decision-engine.md)
+- [docs/planning/ai-roadmap.md](./docs/planning/ai-roadmap.md)
