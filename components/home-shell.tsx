@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {
   type DragEvent as ReactDragEvent,
   startTransition,
@@ -27,11 +28,15 @@ import type {
 import {
   getHeatmapLegendLabels,
   HEATMAP_METRICS,
-  MapPanel,
   type HeatmapMetricValue,
 } from "@/components/map-panel";
 import { riskTone } from "@/lib/domain/display";
 import type { NormalizedListing, SheetState } from "@/lib/domain/listings";
+
+const MapPanel = dynamic(
+  () => import("@/components/map-panel").then((mod) => mod.MapPanel),
+  { ssr: false },
+);
 
 function computeBounds(listings: NormalizedListing[]) {
   if (!listings.length) {
@@ -78,6 +83,22 @@ function boundsEqual(
   );
 }
 
+function isIosSafariBrowser() {
+  if (typeof window === "undefined") {
+    return false;
+  }
+
+  const { userAgent, vendor, platform, maxTouchPoints } = window.navigator;
+  const isIOSDevice =
+    /iPad|iPhone|iPod/.test(userAgent) ||
+    (platform === "MacIntel" && typeof maxTouchPoints === "number" && maxTouchPoints > 1);
+  const isWebKitSafari = /Safari/i.test(userAgent) && /Apple/i.test(vendor);
+  const isOtherIosBrowser =
+    /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|YaBrowser|UCBrowser|MiuiBrowser|GSA/i.test(userAgent);
+
+  return isIOSDevice && isWebKitSafari && !isOtherIosBrowser;
+}
+
 const VIRTUAL_OVERSCAN = 4;
 const DEFAULT_LIST_DENSITY = "comfortable" as const;
 const DEFAULT_DESKTOP_LIST_DENSITY = "compact" as const;
@@ -96,12 +117,17 @@ const SHEET_HEIGHT_RATIOS: Record<SheetState, number> = {
   expanded: 0.78,
 };
 const MOBILE_SHEET_HEADER_HEIGHT = 146;
+const LIST_ROW_GAP = 10;
 
 type ListDensity = "compact" | "comfortable";
 type DesktopDockCardKey = (typeof DESKTOP_DOCK_ORDER)[number];
 
 function getListRowHeight(density: ListDensity) {
-  return density === "compact" ? 108 : 128;
+  return density === "compact" ? 142 : 164;
+}
+
+function getListCardMinHeight(density: ListDensity) {
+  return getListRowHeight(density) - LIST_ROW_GAP;
 }
 
 function getListingCardSummary(
@@ -161,6 +187,23 @@ function formatBandShare(count: number, total: number) {
   }
 
   return formatPercent((count / total) * 100);
+}
+
+function buildListingsRequestKey(input: {
+  query: string;
+  region: string;
+  minPrice: string;
+  maxPrice: string;
+}) {
+  const params = new URLSearchParams();
+
+  if (input.query.trim()) params.set("q", input.query.trim());
+  if (input.region) params.set("region", input.region);
+  if (input.minPrice.trim()) params.set("minPrice", input.minPrice.trim());
+  if (input.maxPrice.trim()) params.set("maxPrice", input.maxPrice.trim());
+  params.set("limit", "4000");
+
+  return params.toString();
 }
 
 function median(values: number[]) {
@@ -819,7 +862,10 @@ function ListingVirtualList({
           <div
             className="absolute inset-x-3"
             key={listing.id}
-            style={{ top: (startIndex + index) * rowHeight }}
+            style={{
+              top: (startIndex + index) * rowHeight,
+              minHeight: getListCardMinHeight(density),
+            }}
           >
             <ListingRow
               density={density}
@@ -866,6 +912,7 @@ function ListingRow({
       }`}
       onClick={() => onSelect(listing.id)}
       role="button"
+      style={{ minHeight: getListCardMinHeight(density) }}
       tabIndex={0}
     >
       <div
@@ -1849,6 +1896,7 @@ export function HomeShell({
     };
   }, [initialListings]);
   const [hasMounted, setHasMounted] = useState(false);
+  const [isIosSafari, setIsIosSafari] = useState(false);
   const [serverListings, setServerListings] = useState(initialListings);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -1893,7 +1941,17 @@ export function HomeShell({
   const desktopModalDragControls = useDragControls();
   const desktopModalConstraintRef = useRef<HTMLDivElement | null>(null);
   const requestTimerRef = useRef<number | null>(null);
-  const lastRequestKeyRef = useRef("");
+  const listingsAbortRef = useRef<AbortController | null>(null);
+  const listingsResponseCacheRef = useRef<Map<string, NormalizedListing[]>>(new Map());
+  const listingAnalysisResponseCacheRef = useRef<Map<string, PortfolioAnalysisResult>>(new Map());
+  const lastRequestKeyRef = useRef(
+    buildListingsRequestKey({
+      query: "",
+      region: "",
+      minPrice: "",
+      maxPrice: "",
+    }),
+  );
   const sheetDragStartYRef = useRef(0);
   const sheetDragStartHeightRef = useRef(0);
   const sheetDragLastYRef = useRef(0);
@@ -1976,6 +2034,9 @@ export function HomeShell({
     180,
     activeSheetHeightValue - MOBILE_SHEET_HEADER_HEIGHT - 32,
   );
+  const mobileBottomSafePadding = isIosSafari
+    ? "calc(env(safe-area-inset-bottom, 0px) + 12px)"
+    : "12px";
 
   const animateSheetTo = useCallback((nextHeight: number, velocity = 0) => {
     sheetAnimationRef.current?.stop();
@@ -2066,23 +2127,36 @@ export function HomeShell({
 
   const fetchListings = useCallback(
     (options?: { immediate?: boolean }) => {
-      const params = new URLSearchParams();
-
-      if (query.trim()) params.set("q", query.trim());
-      if (region) params.set("region", region);
-      if (minPrice.trim()) params.set("minPrice", minPrice.trim());
-      if (maxPrice.trim()) params.set("maxPrice", maxPrice.trim());
-      params.set("limit", "4000");
-      const requestKey = params.toString();
+      const requestKey = buildListingsRequestKey({
+        query,
+        region,
+        minPrice,
+        maxPrice,
+      });
 
       if (requestKey === lastRequestKeyRef.current) {
         return;
       }
 
       const run = () => {
+        const cachedPayload = listingsResponseCacheRef.current.get(requestKey);
+        if (cachedPayload) {
+          lastRequestKeyRef.current = requestKey;
+          startTransition(() => {
+            setServerListings(cachedPayload);
+          });
+          setIsLoading(false);
+          return;
+        }
+
+        listingsAbortRef.current?.abort();
+        const controller = new AbortController();
+        listingsAbortRef.current = controller;
         lastRequestKeyRef.current = requestKey;
         setIsLoading(true);
-        void fetch(`/api/listings?${requestKey}`)
+        void fetch(`/api/listings?${requestKey}`, {
+          signal: controller.signal,
+        })
           .then(async (response) => {
             if (!response.ok) {
               throw new Error("Failed to fetch listings.");
@@ -2091,12 +2165,26 @@ export function HomeShell({
             return (await response.json()) as NormalizedListing[];
           })
           .then((payload) => {
+            listingsResponseCacheRef.current.set(requestKey, payload);
             startTransition(() => {
               setServerListings(payload);
             });
           })
+          .catch((error: unknown) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+
+            console.error("Failed to fetch listings", error);
+          })
           .finally(() => {
-            setIsLoading(false);
+            if (listingsAbortRef.current === controller) {
+              listingsAbortRef.current = null;
+            }
+
+            if (!controller.signal.aborted) {
+              setIsLoading(false);
+            }
           });
       };
 
@@ -2119,6 +2207,7 @@ export function HomeShell({
       if (requestTimerRef.current) {
         window.clearTimeout(requestTimerRef.current);
       }
+      listingsAbortRef.current?.abort();
     };
   }, []);
 
@@ -2129,6 +2218,14 @@ export function HomeShell({
   useEffect(() => {
     if (!filteredListings.length) {
       setListingAnalysis(null);
+      setListingAnalysisError(null);
+      setListingAnalysisLoading(false);
+      return;
+    }
+
+    const cachedAnalysis = listingAnalysisResponseCacheRef.current.get(analysisScoreRequestKey);
+    if (cachedAnalysis) {
+      setListingAnalysis(cachedAnalysis);
       setListingAnalysisError(null);
       setListingAnalysisLoading(false);
       return;
@@ -2157,6 +2254,7 @@ export function HomeShell({
         return (await response.json()) as PortfolioAnalysisResult;
       })
       .then((payload) => {
+        listingAnalysisResponseCacheRef.current.set(analysisScoreRequestKey, payload);
         setListingAnalysis(payload);
         setListingAnalysisError(null);
       })
@@ -2684,6 +2782,10 @@ export function HomeShell({
     };
   }, []);
 
+  useEffect(() => {
+    setIsIosSafari(isIosSafariBrowser());
+  }, []);
+
   if (!hasMounted) {
     return (
       <main className="min-h-screen bg-[#f6f5ef] text-[#132018]">
@@ -2739,7 +2841,10 @@ export function HomeShell({
           </div>
         </div>
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-3 pb-3">
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-3"
+          style={{ paddingBottom: mobileBottomSafePadding }}
+        >
           <div
             className="glass-panel pointer-events-auto flex w-full max-w-[680px] flex-col overflow-hidden rounded-[32px]"
             style={{ height: activeSheetHeight }}
@@ -2819,7 +2924,10 @@ export function HomeShell({
               </div>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col px-3 pb-3 pt-3">
+            <div
+              className="flex min-h-0 flex-1 flex-col px-3 pt-3"
+              style={{ paddingBottom: mobileBottomSafePadding }}
+            >
               {activeSheetPanel}
             </div>
           </div>
@@ -2829,7 +2937,8 @@ export function HomeShell({
           {selectedListing && handoffOpen && (
             <motion.div
               animate={{ opacity: 1 }}
-              className="absolute inset-x-2 bottom-2 top-auto z-30 pointer-events-none flex justify-center sm:inset-x-3 sm:top-3 sm:bottom-auto"
+              className="absolute inset-x-2 top-auto z-30 pointer-events-none flex justify-center sm:inset-x-3 sm:top-3 sm:bottom-auto"
+              style={{ bottom: isIosSafari ? "calc(env(safe-area-inset-bottom, 0px) + 8px)" : "8px" }}
               exit={{ opacity: 0 }}
               initial={{ opacity: 0 }}
             >

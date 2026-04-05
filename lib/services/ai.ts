@@ -23,13 +23,21 @@ const routeAnalysisCache = new Map<
   { expiresAt: number; payload: { routeContext: ListingRouteInsight[] } }
 >();
 const routeTargetCache = new Map<string, { expiresAt: number; payload: { lat: number; lng: number } | null }>();
+const routeTargetInflightCache = new Map<string, Promise<{ lat: number; lng: number } | null>>();
+const routeAnalysisInflightCache = new Map<string, Promise<{ routeContext: ListingRouteInsight[] }>>();
 const selectedListingAnalysisCache = new Map<
   string,
   { expiresAt: number; payload: SelectedListingAnalysisResult }
 >();
+const selectedListingAnalysisInflightCache = new Map<string, Promise<SelectedListingAnalysisResult>>();
+const portfolioAnalysisCache = new Map<string, { expiresAt: number; payload: PortfolioAnalysisResult }>();
+const remoteAiJsonCache = new Map<string, { expiresAt: number; payload: unknown }>();
+const remoteAiJsonInflightCache = new Map<string, Promise<unknown | null>>();
 
 const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
 const SELECTED_ANALYSIS_CACHE_TTL_MS = 10 * 60 * 1000;
+const PORTFOLIO_ANALYSIS_CACHE_TTL_MS = 10 * 60 * 1000;
+const REMOTE_AI_JSON_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAP_REQUEST_TIMEOUT_MS = 4_500;
 const DEFAULT_ROUTE_TARGETS = [
   {
@@ -63,6 +71,35 @@ function buildMeta(task: AiOutputMeta["task"], source: AiOutputMeta["source"]): 
     generatedAt: new Date().toISOString(),
     source,
   };
+}
+
+function readTimedCache<T>(
+  cache: Map<string, { expiresAt: number; payload: T }>,
+  key: string,
+) {
+  const cached = cache.get(key);
+  if (!cached) {
+    return null;
+  }
+
+  if (cached.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return null;
+  }
+
+  return cached.payload;
+}
+
+function writeTimedCache<T>(
+  cache: Map<string, { expiresAt: number; payload: T }>,
+  key: string,
+  payload: T,
+  ttlMs: number,
+) {
+  cache.set(key, {
+    expiresAt: Date.now() + ttlMs,
+    payload,
+  });
 }
 
 function median(values: number[]) {
@@ -165,9 +202,12 @@ function getAmapServerKey() {
 async function geocodeRouteTarget(target: (typeof DEFAULT_ROUTE_TARGETS)[number]) {
   const cacheKey = `route-target:${target.id}`;
   const cached = routeTargetCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      return cached.payload;
+    }
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.payload;
+    routeTargetCache.delete(cacheKey);
   }
 
   const key = getAmapServerKey();
@@ -175,52 +215,51 @@ async function geocodeRouteTarget(target: (typeof DEFAULT_ROUTE_TARGETS)[number]
     return null;
   }
 
-  const url = new URL("https://restapi.amap.com/v3/geocode/geo");
-  url.searchParams.set("key", key);
-  url.searchParams.set("address", target.address);
-  url.searchParams.set("city", "东阳市");
-  url.searchParams.set("output", "JSON");
+  const inflight = routeTargetInflightCache.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
 
-  const geocodePayload = await fetchJsonWithTimeout<{
-    status?: string;
-    geocodes?: Array<{ location?: string }>;
-  }>(url, {
-    headers: { Accept: "application/json" },
+  const requestPromise = (async () => {
+    const url = new URL("https://restapi.amap.com/v3/geocode/geo");
+    url.searchParams.set("key", key);
+    url.searchParams.set("address", target.address);
+    url.searchParams.set("city", "东阳市");
+    url.searchParams.set("output", "JSON");
+
+    const geocodePayload = await fetchJsonWithTimeout<{
+      status?: string;
+      geocodes?: Array<{ location?: string }>;
+    }>(url, {
+      headers: { Accept: "application/json" },
+    });
+    if (!geocodePayload || geocodePayload.status !== "1") {
+      writeTimedCache(routeTargetCache, cacheKey, null, ROUTE_CACHE_TTL_MS);
+      return null;
+    }
+
+    const location = geocodePayload.geocodes?.[0]?.location;
+
+    if (!location) {
+      writeTimedCache(routeTargetCache, cacheKey, null, ROUTE_CACHE_TTL_MS);
+      return null;
+    }
+
+    const [lng, lat] = location.split(",").map(Number);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      writeTimedCache(routeTargetCache, cacheKey, null, ROUTE_CACHE_TTL_MS);
+      return null;
+    }
+
+    const targetCoords = { lat, lng };
+    writeTimedCache(routeTargetCache, cacheKey, targetCoords, ROUTE_CACHE_TTL_MS);
+    return targetCoords;
+  })();
+
+  routeTargetInflightCache.set(cacheKey, requestPromise);
+  return requestPromise.finally(() => {
+    routeTargetInflightCache.delete(cacheKey);
   });
-  if (!geocodePayload || geocodePayload.status !== "1") {
-    routeTargetCache.set(cacheKey, {
-      expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-      payload: null,
-    });
-    return null;
-  }
-
-  const location = geocodePayload.geocodes?.[0]?.location;
-
-  if (!location) {
-    routeTargetCache.set(cacheKey, {
-      expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-      payload: null,
-    });
-    return null;
-  }
-
-  const [lng, lat] = location.split(",").map(Number);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-    routeTargetCache.set(cacheKey, {
-      expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-      payload: null,
-    });
-    return null;
-  }
-
-  const targetCoords = { lat, lng };
-  routeTargetCache.set(cacheKey, {
-    expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-    payload: targetCoords,
-  });
-
-  return targetCoords;
 }
 
 async function requestRoutePlan(input: {
@@ -277,7 +316,11 @@ async function requestRoutePlan(input: {
 
   const bestPath = payload.route?.paths?.[0] ?? payload.data?.paths?.[0];
   const distanceMeters = readNumeric(bestPath?.distance);
-  const durationSeconds = readNumeric(bestPath?.duration, bestPath?.cost?.duration);
+  const durationFromCost =
+    bestPath && "cost" in bestPath
+      ? (bestPath as { cost?: { duration?: string | number } }).cost?.duration
+      : undefined;
+  const durationSeconds = readNumeric(bestPath?.duration, durationFromCost);
 
   if (!Number.isFinite(distanceMeters) || !Number.isFinite(durationSeconds) || distanceMeters <= 0) {
     return null;
@@ -501,11 +544,97 @@ async function requestOpenAiJson<T>({ prompt }: { prompt: string }): Promise<T |
     return null;
   }
 
-  try {
-    if (enableWebSearch && isOpenAiResponsesApi) {
+  const promptCacheKey = `${model}::${enableWebSearch ? "search" : "plain"}::${prompt}`;
+  const cached = readTimedCache(remoteAiJsonCache, promptCacheKey);
+  if (cached) {
+    return cached as T;
+  }
+
+  const inflight = remoteAiJsonInflightCache.get(promptCacheKey);
+  if (inflight) {
+    return (await inflight) as T | null;
+  }
+
+  const requestPromise = (async () => {
+    try {
+      if (enableWebSearch && isOpenAiResponsesApi) {
+        const { signal, clear } = createTimeoutSignal(getRemoteAiTimeoutMs());
+        try {
+          const response = await fetch(`${baseUrl.replace(/\/$/, "")}/responses`, {
+            method: "POST",
+            signal,
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model,
+              reasoning: { effort: "low" },
+              tools: [
+                {
+                  type: "web_search",
+                  search_context_size: "low",
+                  user_location: {
+                    type: "approximate",
+                    country: "CN",
+                    region: "Zhejiang",
+                    city: "Dongyang",
+                    timezone: "Asia/Shanghai",
+                  },
+                },
+              ],
+              tool_choice: "auto",
+              text: {
+                format: {
+                  type: "json_object",
+                },
+              },
+              input: [
+                {
+                  role: "system",
+                  content: [
+                    {
+                      type: "input_text",
+                      text:
+                        "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
+                    },
+                  ],
+                },
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "input_text",
+                      text: prompt,
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+
+          if (!response.ok) {
+            return null;
+          }
+
+          const payload = (await response.json()) as {
+            output_text?: string;
+          };
+          if (!payload.output_text) {
+            return null;
+          }
+
+          const parsed = JSON.parse(payload.output_text) as T;
+          writeTimedCache(remoteAiJsonCache, promptCacheKey, parsed, REMOTE_AI_JSON_CACHE_TTL_MS);
+          return parsed;
+        } finally {
+          clear();
+        }
+      }
+
       const { signal, clear } = createTimeoutSignal(getRemoteAiTimeoutMs());
       try {
-        const response = await fetch(`${baseUrl.replace(/\/$/, "")}/responses`, {
+        const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
           method: "POST",
           signal,
           headers: {
@@ -514,47 +643,28 @@ async function requestOpenAiJson<T>({ prompt }: { prompt: string }): Promise<T |
           },
           body: JSON.stringify({
             model,
-            reasoning: { effort: "low" },
-            tools: [
-              {
-                type: "web_search",
-                search_context_size: "low",
-                user_location: {
-                  type: "approximate",
-                  country: "CN",
-                  region: "Zhejiang",
-                  city: "Dongyang",
-                  timezone: "Asia/Shanghai",
-                },
-              },
-            ],
-            tool_choice: "auto",
-            text: {
-              format: {
-                type: "json_object",
-              },
-            },
-            input: [
+            messages: [
               {
                 role: "system",
-                content: [
-                  {
-                    type: "input_text",
-                    text:
-                      "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
-                  },
-                ],
+                content:
+                  "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
               },
               {
                 role: "user",
-                content: [
-                  {
-                    type: "input_text",
-                    text: prompt,
-                  },
-                ],
+                content: qwenPrompt,
               },
             ],
+            enable_thinking: false,
+            thinking_budget: 0,
+            response_format: { type: "json_object" },
+            max_tokens: 700,
+            extra_body: {
+              enable_thinking: false,
+              preserve_thinking: false,
+              thinking_budget: 0,
+              enable_search: enableWebSearch,
+              search_context_size: "low",
+            },
           }),
         });
 
@@ -562,71 +672,27 @@ async function requestOpenAiJson<T>({ prompt }: { prompt: string }): Promise<T |
           return null;
         }
 
-        const payload = (await response.json()) as {
-          output_text?: string;
-        };
-        if (!payload.output_text) {
+        const payload = await response.json();
+        const outputText = payload.choices?.[0]?.message?.content;
+        if (!outputText) {
           return null;
         }
 
-        return JSON.parse(payload.output_text) as T;
+        const parsed = JSON.parse(outputText) as T;
+        writeTimedCache(remoteAiJsonCache, promptCacheKey, parsed, REMOTE_AI_JSON_CACHE_TTL_MS);
+        return parsed;
       } finally {
         clear();
       }
+    } catch {
+      return null;
     }
+  })();
 
-    const { signal, clear } = createTimeoutSignal(getRemoteAiTimeoutMs());
-    try {
-      const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST",
-        signal,
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: "system",
-              content:
-                "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
-            },
-            {
-              role: "user",
-              content: qwenPrompt,
-            },
-          ],
-          enable_thinking: false,
-          thinking_budget: 0,
-          response_format: { type: "json_object" },
-          max_tokens: 700,
-          extra_body: {
-            enable_thinking: false,
-            preserve_thinking: false,
-            thinking_budget: 0,
-            enable_search: enableWebSearch,
-            search_context_size: "low",
-          },
-        }),
-      });
-
-      if (!response.ok) {
-        return null;
-      }
-
-      const payload = await response.json();
-      const outputText = payload.choices?.[0]?.message?.content;
-      if (!outputText) {
-        return null;
-      }
-      return JSON.parse(outputText) as T;
-    } finally {
-      clear();
-    }
-  } catch {
-    return null;
-  }
+  remoteAiJsonInflightCache.set(promptCacheKey, requestPromise);
+  return (await requestPromise.finally(() => {
+    remoteAiJsonInflightCache.delete(promptCacheKey);
+  })) as T | null;
 }
 
 async function requestOpenAiInterpretation(listing: NormalizedListing): Promise<AiInterpretation | null> {
@@ -789,181 +855,210 @@ export async function generateSelectedListingAnalysis(
   },
 ): Promise<SelectedListingAnalysisResult> {
   const analysisCacheKey = `selected-listing:${listing.id}:${listing.lat},${listing.lng}:${listing.score}`;
-  const cachedAnalysis = selectedListingAnalysisCache.get(analysisCacheKey);
-
-  if (cachedAnalysis && cachedAnalysis.expiresAt > Date.now()) {
+  const cachedAnalysis = readTimedCache(selectedListingAnalysisCache, analysisCacheKey);
+  if (cachedAnalysis) {
     emitSelectedListingProgress(options?.onProgress, {
       stage: "finalize",
       progress: 100,
       label: "整理分析结果",
       detail: "已命中分析缓存。",
     });
-    return cachedAnalysis.payload;
+    return cachedAnalysis;
   }
 
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "page",
-    progress: 8,
-    label: "读取房源结构化数据",
-    detail: "整理价格、面积、楼层、电梯、付款方式和地址信息。",
-  });
-
-  const cacheKey = `listing-routes:${listing.id}:${listing.lat},${listing.lng}`;
-  const cached = routeAnalysisCache.get(cacheKey);
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "page",
-    progress: 26,
-    label: "读取房源结构化数据",
-    detail: "基础字段已就绪，开始核对地理位置和出行路径。",
-  });
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "geo",
-    progress: 34,
-    label: "校验坐标与片区位置",
-    detail: "正在核对房源落点、解析地址和片区位置。",
-  });
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "route",
-    progress: 42,
-    label: "拉取高德路径规划结果",
-    detail: "开始计算生活区与核心片区的出行成本。",
-  });
-
-  const routeContext =
-    cached?.expiresAt && cached.expiresAt > Date.now()
-      ? cached.payload.routeContext
-      : await Promise.all(
-          DEFAULT_ROUTE_TARGETS.map(async (target, index) => {
-            const destination = await geocodeRouteTarget(target);
-            const [walking, cycling, driving] = destination
-              ? await Promise.all([
-                  requestRoutePlan({
-                    mode: "walking",
-                    origin: { lat: listing.lat, lng: listing.lng },
-                    destination,
-                  }),
-                  requestRoutePlan({
-                    mode: "cycling",
-                    origin: { lat: listing.lat, lng: listing.lng },
-                    destination,
-                  }),
-                  requestRoutePlan({
-                    mode: "driving",
-                    origin: { lat: listing.lat, lng: listing.lng },
-                    destination,
-                  }),
-                ])
-              : [null, null];
-
-            emitSelectedListingProgress(options?.onProgress, {
-              stage: "route",
-              progress: 48 + ((index + 1) / DEFAULT_ROUTE_TARGETS.length) * 28,
-              label: "拉取高德路径规划结果",
-              detail: `${target.name} 路径已完成，继续汇总其他目标点。`,
-            });
-
-            return {
-              targetId: target.id,
-              targetName: target.name,
-              targetAddress: target.address,
-              rationale: target.rationale,
-              walking,
-              cycling,
-              driving,
-            } satisfies ListingRouteInsight;
-          }),
-        );
-
-  routeAnalysisCache.set(cacheKey, {
-    expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-    payload: {
-      routeContext,
-    },
-  });
-
-  const fallback = buildFallbackSelectedListingAnalysis(listing, routeContext);
-  const prompt = buildSelectedListingAnalysisPrompt({
-    listing,
-    routeContext,
-  });
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "model",
-    progress: 82,
-    label: "生成优先级判断",
-    detail: "正在汇总页面、位置和路径结果，生成最终建议。",
-  });
-  const remote = await requestOpenAiJson<Omit<SelectedListingAnalysisResult, "meta" | "routeContext">>({
-    prompt,
-  });
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "finalize",
-    progress: 96,
-    label: "整理分析结果",
-    detail: remote ? "模型结果已返回，正在整理展示字段。" : "在线结果不可用，正在切换本地兜底分析。",
-  });
-
-  if (!remote) {
-    selectedListingAnalysisCache.set(analysisCacheKey, {
-      expiresAt: Date.now() + SELECTED_ANALYSIS_CACHE_TTL_MS,
-      payload: fallback,
+  const inflightAnalysis = selectedListingAnalysisInflightCache.get(analysisCacheKey);
+  if (inflightAnalysis) {
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "model",
+      progress: 88,
+      label: "生成优先级判断",
+      detail: "复用进行中的分析任务。",
     });
+    return inflightAnalysis;
+  }
+
+  const requestPromise = (async () => {
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "page",
+      progress: 8,
+      label: "读取房源结构化数据",
+      detail: "整理价格、面积、楼层、电梯、付款方式和地址信息。",
+    });
+
+    const cacheKey = `listing-routes:${listing.id}:${listing.lat},${listing.lng}`;
+    const cachedRoutes = readTimedCache(routeAnalysisCache, cacheKey);
+
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "page",
+      progress: 26,
+      label: "读取房源结构化数据",
+      detail: "基础字段已就绪，开始核对地理位置和出行路径。",
+    });
+
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "geo",
+      progress: 34,
+      label: "校验坐标与片区位置",
+      detail: "正在核对房源落点、解析地址和片区位置。",
+    });
+
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "route",
+      progress: 42,
+      label: "拉取高德路径规划结果",
+      detail: "开始计算生活区与核心片区的出行成本。",
+    });
+
+    const inflightRoutes = routeAnalysisInflightCache.get(cacheKey);
+    const routePayload =
+      cachedRoutes
+        ? { routeContext: cachedRoutes.routeContext }
+        : inflightRoutes
+          ? await inflightRoutes
+          : await (() => {
+              const promise = Promise.all(
+                DEFAULT_ROUTE_TARGETS.map(async (target, index) => {
+                  const destination = await geocodeRouteTarget(target);
+                  const [walking, cycling, driving] = destination
+                    ? await Promise.all([
+                        requestRoutePlan({
+                          mode: "walking",
+                          origin: { lat: listing.lat, lng: listing.lng },
+                          destination,
+                        }),
+                        requestRoutePlan({
+                          mode: "cycling",
+                          origin: { lat: listing.lat, lng: listing.lng },
+                          destination,
+                        }),
+                        requestRoutePlan({
+                          mode: "driving",
+                          origin: { lat: listing.lat, lng: listing.lng },
+                          destination,
+                        }),
+                      ])
+                    : [null, null, null];
+
+                  emitSelectedListingProgress(options?.onProgress, {
+                    stage: "route",
+                    progress: 48 + ((index + 1) / DEFAULT_ROUTE_TARGETS.length) * 28,
+                    label: "拉取高德路径规划结果",
+                    detail: `${target.name} 路径已完成，继续汇总其他目标点。`,
+                  });
+
+                  return {
+                    targetId: target.id,
+                    targetName: target.name,
+                    targetAddress: target.address,
+                    rationale: target.rationale,
+                    walking,
+                    cycling,
+                    driving,
+                  } satisfies ListingRouteInsight;
+                }),
+              ).then((routeContext) => {
+                const payload = { routeContext };
+                writeTimedCache(routeAnalysisCache, cacheKey, payload, ROUTE_CACHE_TTL_MS);
+                return payload;
+              });
+
+              routeAnalysisInflightCache.set(cacheKey, promise);
+              return promise.finally(() => {
+                routeAnalysisInflightCache.delete(cacheKey);
+              });
+            })();
+
+    const routeContext = routePayload.routeContext;
+    const fallback = buildFallbackSelectedListingAnalysis(listing, routeContext);
+    const prompt = buildSelectedListingAnalysisPrompt({
+      listing,
+      routeContext,
+    });
+
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "model",
+      progress: 82,
+      label: "生成优先级判断",
+      detail: "正在汇总页面、位置和路径结果，生成最终建议。",
+    });
+    const remote = await requestOpenAiJson<Omit<SelectedListingAnalysisResult, "meta" | "routeContext">>({
+      prompt,
+    });
+
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "finalize",
+      progress: 96,
+      label: "整理分析结果",
+      detail: remote ? "模型结果已返回，正在整理展示字段。" : "在线结果不可用，正在切换本地兜底分析。",
+    });
+
+    if (!remote) {
+      writeTimedCache(
+        selectedListingAnalysisCache,
+        analysisCacheKey,
+        fallback,
+        SELECTED_ANALYSIS_CACHE_TTL_MS,
+      );
+      emitSelectedListingProgress(options?.onProgress, {
+        stage: "finalize",
+        progress: 100,
+        label: "整理分析结果",
+        detail: "分析完成。",
+      });
+      return fallback;
+    }
+
+    const result = {
+      title: String(remote.title ?? fallback.title),
+      summary: String(remote.summary ?? fallback.summary),
+      sourceInsight: String(remote.sourceInsight ?? fallback.sourceInsight),
+      locationInsight: String(remote.locationInsight ?? fallback.locationInsight),
+      thinkingSteps: Array.isArray(remote.thinkingSteps)
+        ? (remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean).length
+            ? remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean)
+            : fallback.thinkingSteps)
+        : fallback.thinkingSteps,
+      routeHighlights: Array.isArray(remote.routeHighlights)
+        ? (remote.routeHighlights.slice(0, 5).map(String).filter(Boolean).length
+            ? remote.routeHighlights.slice(0, 5).map(String).filter(Boolean)
+            : fallback.routeHighlights)
+        : fallback.routeHighlights,
+      strengths: Array.isArray(remote.strengths)
+        ? (remote.strengths.slice(0, 3).map(String).filter(Boolean).length
+            ? remote.strengths.slice(0, 3).map(String).filter(Boolean)
+            : fallback.strengths)
+        : fallback.strengths,
+      risks: Array.isArray(remote.risks)
+        ? (remote.risks.slice(0, 3).map(String).filter(Boolean).length
+            ? remote.risks.slice(0, 3).map(String).filter(Boolean)
+            : fallback.risks)
+        : fallback.risks,
+      recommendation: String(remote.recommendation ?? fallback.recommendation),
+      routeContext,
+      meta: buildMeta("analyze_selected_listing", "remote"),
+    };
+
+    writeTimedCache(
+      selectedListingAnalysisCache,
+      analysisCacheKey,
+      result,
+      SELECTED_ANALYSIS_CACHE_TTL_MS,
+    );
+
     emitSelectedListingProgress(options?.onProgress, {
       stage: "finalize",
       progress: 100,
       label: "整理分析结果",
       detail: "分析完成。",
     });
-    return fallback;
-  }
 
-  const result = {
-    title: String(remote.title ?? fallback.title),
-    summary: String(remote.summary ?? fallback.summary),
-    sourceInsight: String(remote.sourceInsight ?? fallback.sourceInsight),
-    locationInsight: String(remote.locationInsight ?? fallback.locationInsight),
-    thinkingSteps: Array.isArray(remote.thinkingSteps)
-      ? (remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean).length
-          ? remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean)
-          : fallback.thinkingSteps)
-      : fallback.thinkingSteps,
-    routeHighlights: Array.isArray(remote.routeHighlights)
-      ? (remote.routeHighlights.slice(0, 5).map(String).filter(Boolean).length
-          ? remote.routeHighlights.slice(0, 5).map(String).filter(Boolean)
-          : fallback.routeHighlights)
-      : fallback.routeHighlights,
-    strengths: Array.isArray(remote.strengths)
-      ? (remote.strengths.slice(0, 3).map(String).filter(Boolean).length
-          ? remote.strengths.slice(0, 3).map(String).filter(Boolean)
-          : fallback.strengths)
-      : fallback.strengths,
-    risks: Array.isArray(remote.risks)
-      ? (remote.risks.slice(0, 3).map(String).filter(Boolean).length
-          ? remote.risks.slice(0, 3).map(String).filter(Boolean)
-          : fallback.risks)
-      : fallback.risks,
-    recommendation: String(remote.recommendation ?? fallback.recommendation),
-    routeContext,
-    meta: buildMeta("analyze_selected_listing", "remote"),
-  };
+    return result;
+  })();
 
-  selectedListingAnalysisCache.set(analysisCacheKey, {
-    expiresAt: Date.now() + SELECTED_ANALYSIS_CACHE_TTL_MS,
-    payload: result,
+  selectedListingAnalysisInflightCache.set(analysisCacheKey, requestPromise);
+  return requestPromise.finally(() => {
+    selectedListingAnalysisInflightCache.delete(analysisCacheKey);
   });
-
-  emitSelectedListingProgress(options?.onProgress, {
-    stage: "finalize",
-    progress: 100,
-    label: "整理分析结果",
-    detail: "分析完成。",
-  });
-
-  return result;
 }
 
 export async function generatePortfolioAnalysis(
@@ -981,6 +1076,14 @@ export async function generatePortfolioAnalysis(
       riskChecks: [],
       meta: buildMeta("recommend_shortlist", "fallback"),
     };
+  }
+
+  const portfolioCacheKey = listings
+    .map((listing) => `${listing.id}:${listing.score}:${listing.price}:${listing.area}:${listing.riskLevel}`)
+    .join("|");
+  const cachedPortfolio = readTimedCache(portfolioAnalysisCache, portfolioCacheKey);
+  if (cachedPortfolio) {
+    return cachedPortfolio;
   }
 
   const fallback = buildFallbackPortfolioAnalysis(listings);
@@ -1099,6 +1202,12 @@ export async function generatePortfolioAnalysis(
   const remote = await requestOpenAiJson<Omit<PortfolioAnalysisResult, "meta">>({ prompt });
 
   if (!remote) {
+    writeTimedCache(
+      portfolioAnalysisCache,
+      portfolioCacheKey,
+      fallback,
+      PORTFOLIO_ANALYSIS_CACHE_TTL_MS,
+    );
     return fallback;
   }
 
@@ -1137,7 +1246,7 @@ export async function generatePortfolioAnalysis(
         .slice(0, 5)
     : fallback.shortlist;
 
-  return {
+  const result = {
     summary: remote.summary || fallback.summary,
     marketSignals: Array.isArray(remote.marketSignals) ? remote.marketSignals.slice(0, 4).map(String) : fallback.marketSignals,
     selectionStrategy: Array.isArray(remote.selectionStrategy)
@@ -1160,6 +1269,15 @@ export async function generatePortfolioAnalysis(
     riskChecks: Array.isArray(remote.riskChecks) ? remote.riskChecks.slice(0, 6).map(String) : fallback.riskChecks,
     meta: buildMeta("recommend_shortlist", "remote"),
   };
+
+  writeTimedCache(
+    portfolioAnalysisCache,
+    portfolioCacheKey,
+    result,
+    PORTFOLIO_ANALYSIS_CACHE_TTL_MS,
+  );
+
+  return result;
 }
 
 export async function generateAiInterpretation(listing: NormalizedListing): Promise<AiInterpretation> {

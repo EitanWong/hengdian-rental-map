@@ -347,6 +347,7 @@ function createMarkerContent({
   dense,
   detailLevel,
   onOpenAnalysis,
+  onToggleSelected,
 }: {
   listingId: string;
   price: number;
@@ -364,11 +365,12 @@ function createMarkerContent({
   dense: boolean;
   detailLevel: "micro" | "price" | "priceArea" | "compact" | "rich";
   onOpenAnalysis?: (id: string) => void;
+  onToggleSelected?: (id: string) => void;
 }) {
   if (selected) {
     const node = document.createElement("div");
     node.innerHTML = `
-      <div class="map-marker-chip is-selected is-expanded marker-detail-full" style="
+        <div data-marker-selected-root="${listingId}" class="map-marker-chip is-selected is-expanded marker-detail-full" style="
         display:flex;
         flex-direction:column;
         gap:10px;
@@ -442,6 +444,27 @@ function createMarkerContent({
         event.preventDefault();
         event.stopPropagation();
         onOpenAnalysis(listingId);
+      });
+    }
+
+    const link = node.querySelector(`a[href="${sourceUrl}"]`);
+    if (link) {
+      link.addEventListener("click", (event) => {
+        event.stopPropagation();
+      });
+    }
+
+    const root = node.querySelector(`[data-marker-selected-root="${listingId}"]`);
+    if (root && onToggleSelected) {
+      root.addEventListener("click", (event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest("a,button")) {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        onToggleSelected(listingId);
       });
     }
 
@@ -1245,7 +1268,6 @@ export function MapPanel({
     }
 
     let cancelled = false;
-
     if (securityJsCode && typeof window !== "undefined") {
       window._AMapSecurityConfig = { securityJsCode };
     }
@@ -1384,6 +1406,7 @@ export function MapPanel({
           dense: zoom < 16.2,
           detailLevel: getDetailLevel(zoom),
           onOpenAnalysis,
+          onToggleSelected: () => onSelect(null),
         }),
         offset: new AMap.Pixel(
           listing.markerOffsetX ?? 0,
@@ -1400,7 +1423,9 @@ export function MapPanel({
       });
 
       safeCall(() => marker.setExtData?.({ id: listing.id }));
-      safeCall(() => marker.on?.("click", () => onSelect(listing.id)));
+      if (listing.id !== selectedMarkerId) {
+        safeCall(() => marker.on?.("click", () => onSelect(listing.id)));
+      }
       markerInstancesRef.current.set(listing.id, marker);
       return marker;
     });
