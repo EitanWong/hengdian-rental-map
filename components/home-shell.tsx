@@ -649,6 +649,10 @@ function getSheetHeightPx(state: SheetState) {
   return typeof value === "number" && value > 1 ? value : Math.round(window.innerHeight * value);
 }
 
+function getInitialSheetHeight(state: SheetState) {
+  return state === "collapsed" ? 150 : state === "mid" ? 520 : 760;
+}
+
 function FilterControls({
   query,
   setQuery,
@@ -1895,7 +1899,6 @@ export function HomeShell({
       orientationOptions: Array.from(orientationSet).sort(),
     };
   }, [initialListings]);
-  const [hasMounted, setHasMounted] = useState(false);
   const [isIosSafari, setIsIosSafari] = useState(false);
   const [serverListings, setServerListings] = useState(initialListings);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1914,7 +1917,7 @@ export function HomeShell({
   const [handoffListingId, setHandoffListingId] = useState<string | null>(null);
   const [sheetTab, setSheetTab] = useState<"list" | "filter" | "analysis">("list");
   const [sheetState, setSheetState] = useState<SheetState>("mid");
-  const [sheetDragHeight, setSheetDragHeight] = useState<number>(() => getSheetHeightPx("mid"));
+  const [sheetDragHeight, setSheetDragHeight] = useState<number>(() => getInitialSheetHeight("mid"));
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetricValue>("price");
   const [desktopFilterCollapsed, setDesktopFilterCollapsed] = useState(false);
@@ -1957,7 +1960,7 @@ export function HomeShell({
   const sheetDragLastYRef = useRef(0);
   const sheetDragLastTimeRef = useRef(0);
   const sheetDragVelocityRef = useRef(0);
-  const sheetHeightRef = useRef(getSheetHeightPx("mid"));
+  const sheetHeightRef = useRef(getInitialSheetHeight("mid"));
   const sheetAnimationRef = useRef<AnimationPlaybackControls | null>(null);
   const sheetIsDraggingRef = useRef(false);
   const sheetDragPendingHeightRef = useRef<number | null>(null);
@@ -2723,8 +2726,8 @@ export function HomeShell({
           : "舒展模式，保留更多呼吸感",
       collapsed: desktopListCollapsed,
       onToggle: () => setDesktopListCollapsed((current) => !current),
-      bodyClassName: "min-h-0 flex-1",
-      className: "min-h-0 flex-1",
+      bodyClassName: "min-h-0 overflow-hidden",
+      className: "",
       collapsedBodyClassName: "min-h-0 overflow-hidden",
       trailing: (
         <div className="rounded-full bg-[#eef3ed] p-1">
@@ -2755,7 +2758,7 @@ export function HomeShell({
       content: (
         <ListingVirtualList
           density={desktopListDensity}
-          listHeight={desktopListCollapsed ? 0 : "100%"}
+          listHeight={desktopListCollapsed ? 0 : "min(56vh, 620px)"}
           viewportHeight={desktopListCollapsed ? 220 : 560}
           listScrollTop={sheetListScrollTop}
           listings={deferredFilteredListings}
@@ -2769,12 +2772,7 @@ export function HomeShell({
   };
 
   useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      setHasMounted(true);
-    });
-
     return () => {
-      window.cancelAnimationFrame(frame);
       sheetAnimationRef.current?.stop();
       if (sheetDragFrameRef.current) {
         window.cancelAnimationFrame(sheetDragFrameRef.current);
@@ -2785,29 +2783,6 @@ export function HomeShell({
   useEffect(() => {
     setIsIosSafari(isIosSafariBrowser());
   }, []);
-
-  if (!hasMounted) {
-    return (
-      <main className="min-h-screen bg-[#f6f5ef] text-[#132018]">
-        <div className="relative min-h-[100svh] overflow-hidden">
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(120,160,138,0.18),_transparent_55%),linear-gradient(180deg,#eff3e7_0%,#e6ede0_100%)]" />
-          <div className="pointer-events-none absolute inset-x-3 top-3 z-20">
-            <div className="glass-panel pointer-events-auto rounded-[28px] px-4 py-3">
-              <p className="text-[11px] font-semibold tracking-[0.18em] text-[#6c7a71] uppercase">
-                Hengdian Living Map
-              </p>
-              <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#122019]">
-                地图找房
-              </h1>
-              <p className="mt-1.5 text-sm leading-5 text-[#58685f]">
-                正在加载地图与底部卡片…
-              </p>
-            </div>
-          </div>
-        </div>
-      </main>
-    );
-  }
 
   return (
     <main className="min-h-screen bg-[#f6f5ef] text-[#132018]">
@@ -2834,7 +2809,7 @@ export function HomeShell({
             <p className="text-[10px] font-semibold tracking-[0.18em] text-[#6c7a71] uppercase">
               Hengdian Living Map
             </p>
-            <p className="mt-1 text-base font-semibold text-[#122019]">地图找房</p>
+            <p className="mt-1 text-base font-semibold text-[#122019]">盒饭找房</p>
           </div>
           <div className="glass-panel pointer-events-auto rounded-full px-3 py-2 text-[12px] font-semibold text-[#284437]">
             {isLoading ? "查询中" : `${filteredListings.length} 套`}
@@ -2870,7 +2845,7 @@ export function HomeShell({
                     <p className="text-[11px] font-semibold tracking-[0.14em] text-[#66786e] uppercase">
                       Bottom Sheet
                     </p>
-                    <p className="mt-1 text-base font-semibold text-[#132018]">地图找房</p>
+                    <p className="mt-1 text-base font-semibold text-[#132018]">盒饭找房</p>
                   </div>
                   <div className="rounded-full bg-[#eef3ed] px-2.5 py-1 text-[11px] font-semibold text-[#284437]">
                     {`${filteredListings.length} 套`}
@@ -3046,22 +3021,30 @@ export function HomeShell({
       <section className="hidden min-h-screen lg:grid lg:grid-cols-[440px_minmax(0,1fr)]">
         <aside className="flex h-screen min-h-0 flex-col border-r border-[#dde4d8] bg-[linear-gradient(180deg,#f7f8f2_0%,#eef3ea_100%)] px-4 py-4">
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 scrollbar-none">
-            <div className="glass-panel rounded-[30px] px-4 py-4">
-              <p className="text-[11px] font-semibold tracking-[0.18em] text-[#6c7a71] uppercase">
-                Hengdian Living Map
-              </p>
-              <div className="mt-2 flex items-center justify-between gap-3">
-                <div>
-                  <h1 className="text-xl font-semibold tracking-tight text-[#122019]">
-                    地图找房
-                  </h1>
-                  <p className="mt-1 text-[13px] leading-5 text-[#58685f]">
-                    iPad 逻辑：左侧信息卡片，右侧地图画布。
-                  </p>
+            <div className="glass-panel rounded-[30px] border border-white/65 bg-[linear-gradient(180deg,rgba(255,255,255,0.88),rgba(241,246,238,0.92))] px-4 py-4 shadow-[0_18px_50px_rgba(28,52,40,0.08)]">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center rounded-full border border-[#d9e3d9] bg-white/80 px-2.5 py-1 text-[10px] font-semibold tracking-[0.18em] text-[#6c7a71] uppercase">
+                    Hengdian Living Map
+                  </div>
+                  <div className="mt-3">
+                    <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-[#122019]">
+                      盒饭找房
+                    </h1>
+                    <p className="mt-1 text-[13px] text-[#5f7067]">
+                      更直观地看位置、价格和通勤半径。
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-full bg-[#eef3ed] px-2.5 py-1 text-[11px] font-semibold text-[#284437]">
+                <div className="shrink-0 rounded-full border border-[#d7e1d8] bg-white/90 px-3 py-1.5 text-[11px] font-semibold text-[#284437] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]">
                   {isLoading ? "查询中" : `${filteredListings.length} 套`}
                 </div>
+              </div>
+              <div className="mt-4 flex items-center gap-2 text-[12px] font-medium text-[#5f7067]">
+                <span className="rounded-full bg-[#eef3ed] px-2.5 py-1 text-[#284437]">
+                  地图 + 卡片
+                </span>
+                <span>房源、筛选、分析一屏联动</span>
               </div>
               <div className="mt-4 flex items-center justify-between rounded-[22px] bg-[#f4f7f1] px-3 py-3">
                 <div>
