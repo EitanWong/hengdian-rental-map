@@ -6,6 +6,10 @@ import type { AMapMap } from "@amap/amap-jsapi-loader";
 import { riskTone, spreadCoincidentListings } from "@/lib/domain/display";
 import type { NormalizedListing } from "@/lib/domain/listings";
 
+function getListingFitScore(listing: NormalizedListing) {
+  return listing.aiFitScore ?? listing.score;
+}
+
 const AMAP_ZOOM_DEFAULT = 13.5;
 const CLUSTER_ZOOM_THRESHOLD = 13.2;
 const SELECTED_Z_INDEX = 40;
@@ -129,7 +133,7 @@ type AMapNamespaceLike = {
   Marker: new (options: {
     position: [number, number];
     anchor: "bottom-center";
-    content: string;
+    content: string | HTMLDivElement;
     offset: unknown;
     zIndex: number;
   }) => AMapMarkerLike;
@@ -327,6 +331,7 @@ export const HEATMAP_METRICS = [
 export type HeatmapMetricValue = (typeof HEATMAP_METRICS)[number]["value"];
 
 function createMarkerContent({
+  listingId,
   price,
   score,
   title,
@@ -341,7 +346,10 @@ function createMarkerContent({
   compact,
   dense,
   detailLevel,
+  onOpenAnalysis,
+  onToggleSelected,
 }: {
+  listingId: string;
   price: number;
   score: number;
   title: string;
@@ -356,10 +364,13 @@ function createMarkerContent({
   compact: boolean;
   dense: boolean;
   detailLevel: "micro" | "price" | "priceArea" | "compact" | "rich";
+  onOpenAnalysis?: (id: string) => void;
+  onToggleSelected?: (id: string) => void;
 }) {
   if (selected) {
-    return `
-      <div class="map-marker-chip is-selected is-expanded marker-detail-full" style="
+    const node = document.createElement("div");
+    node.innerHTML = `
+        <div data-marker-selected-root="${listingId}" class="map-marker-chip is-selected is-expanded marker-detail-full" style="
         display:flex;
         flex-direction:column;
         gap:10px;
@@ -386,28 +397,78 @@ function createMarkerContent({
           <div style="flex-shrink:0;padding:6px 10px;border-radius:999px;background:#17362a;color:#fff;font-size:13px;font-weight:800;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,0.14);">¥${price}</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
-          ${[roomType, `${area}㎡`, `${score}分`]
+          ${[roomType, `${area}㎡`, `AI ${score}`]
             .map(
               (item) => `<span style="padding:4px 9px;border-radius:999px;background:rgba(238,243,237,0.84);font-size:11px;font-weight:700;color:#284236;">${item}</span>`,
             )
             .join("")}
         </div>
         <div style="font-size:12px;line-height:1.45;color:#314138;">${aiSummary}</div>
-        <a href="${sourceUrl}" target="_blank" rel="noreferrer" style="
-          display:inline-flex;
-          align-items:center;
-          justify-content:center;
-          min-height:40px;
-          border-radius:999px;
-          background:#17362a;
-          color:#fff;
-          font-size:12px;
-          font-weight:700;
-          text-decoration:none;
-          box-shadow:0 10px 20px rgba(15,27,21,0.12), inset 0 1px 0 rgba(255,255,255,0.14);
-        ">去对应平台查看</a>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <a href="${sourceUrl}" target="_blank" rel="noreferrer" style="
+            display:inline-flex;
+            align-items:center;
+            justify-content:center;
+            min-height:40px;
+            padding:0 14px;
+            border-radius:999px;
+            background:#17362a;
+            color:#fff;
+            font-size:12px;
+            font-weight:700;
+            text-decoration:none;
+            box-shadow:0 10px 20px rgba(15,27,21,0.12), inset 0 1px 0 rgba(255,255,255,0.14);
+          ">查看平台</a>
+          <button type="button" data-marker-ai="${listingId}" style="
+            display:inline-flex;
+            align-items:center;
+            justify-content:center;
+            min-height:40px;
+            padding:0 14px;
+            border-radius:999px;
+            border:1px solid rgba(204,216,208,0.9);
+            background:rgba(255,255,255,0.88);
+            color:#17362a;
+            font-size:12px;
+            font-weight:700;
+            box-shadow:0 10px 20px rgba(15,27,21,0.08);
+            cursor:pointer;
+          ">AI分析</button>
+        </div>
       </div>
     `;
+
+    const button = node.querySelector(`[data-marker-ai="${listingId}"]`);
+    if (button && onOpenAnalysis) {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenAnalysis(listingId);
+      });
+    }
+
+    const link = node.querySelector(`a[href="${sourceUrl}"]`);
+    if (link) {
+      link.addEventListener("click", (event) => {
+        event.stopPropagation();
+      });
+    }
+
+    const root = node.querySelector(`[data-marker-selected-root="${listingId}"]`);
+    if (root && onToggleSelected) {
+      root.addEventListener("click", (event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest("a,button")) {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        onToggleSelected(listingId);
+      });
+    }
+
+    return node;
   }
 
   const showOnlyPrice = detailLevel === "micro" || detailLevel === "price";
@@ -422,7 +483,7 @@ function createMarkerContent({
   const titleLimit = ultraCompact ? 6 : 13;
   const markerTitle = title.length > titleLimit ? `${title.slice(0, titleLimit)}…` : title;
   const safeSummary = aiSummary.length > 18 ? `${aiSummary.slice(0, 18)}…` : aiSummary;
-  const metaLine = `${roomType} · ${area}㎡ · ${score}分`;
+  const metaLine = `${roomType} · ${area}㎡ · AI ${score}`;
   const secondaryLine = `${region} · ${area}㎡`;
   const markerSize =
     detailLevel === "micro"
@@ -581,7 +642,7 @@ function aggregateHeatmapRows(listings: NormalizedListing[], bucketPrecision: nu
     current.count += 1;
     current.totalPrice += listing.price;
     current.totalArea += listing.area;
-    current.totalScore += listing.score;
+    current.totalScore += getListingFitScore(listing);
     aggregated.set(key, current);
   }
 
@@ -809,6 +870,7 @@ export function MapPanel({
   listings,
   selectedId,
   onSelect,
+  onOpenAnalysis,
   onViewportChange,
   onZoomChange,
   initialBounds,
@@ -821,6 +883,7 @@ export function MapPanel({
   listings: Array<NormalizedListing & { personalizedScore?: number }>;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  onOpenAnalysis?: (id: string) => void;
   onViewportChange: (bounds: {
     minLng: number;
     minLat: number;
@@ -968,7 +1031,7 @@ export function MapPanel({
       };
       current.totalPrice += listing.price;
       current.totalArea += listing.area;
-      current.totalScore += listing.score;
+      current.totalScore += getListingFitScore(listing);
       current.count += 1;
       grouped.set(listing.region, current);
     }
@@ -1205,7 +1268,6 @@ export function MapPanel({
     }
 
     let cancelled = false;
-
     if (securityJsCode && typeof window !== "undefined") {
       window._AMapSecurityConfig = { securityJsCode };
     }
@@ -1328,8 +1390,9 @@ export function MapPanel({
         position: [listing.displayLng, listing.displayLat],
         anchor: "bottom-center",
         content: createMarkerContent({
+          listingId: listing.id,
           price: listing.price,
-          score: listing.score,
+          score: listing.aiFitScore ?? listing.score,
           title: listing.community || listing.title,
           area: listing.area,
           roomType: listing.roomType,
@@ -1342,6 +1405,8 @@ export function MapPanel({
           compact: compactMarkerUi,
           dense: zoom < 16.2,
           detailLevel: getDetailLevel(zoom),
+          onOpenAnalysis,
+          onToggleSelected: () => onSelect(null),
         }),
         offset: new AMap.Pixel(
           listing.markerOffsetX ?? 0,
@@ -1358,7 +1423,9 @@ export function MapPanel({
       });
 
       safeCall(() => marker.setExtData?.({ id: listing.id }));
-      safeCall(() => marker.on?.("click", () => onSelect(listing.id)));
+      if (listing.id !== selectedMarkerId) {
+        safeCall(() => marker.on?.("click", () => onSelect(listing.id)));
+      }
       markerInstancesRef.current.set(listing.id, marker);
       return marker;
     });
@@ -1410,12 +1477,19 @@ export function MapPanel({
       markers.forEach((marker) => safeCall(() => marker.setMap?.(map)));
     }
 
-    return () => clearMarkerLayers();
+    return () => {
+      if (isCameraAnimatingRef.current) {
+        return;
+      }
+
+      clearMarkerLayers();
+    };
   }, [
     clearMarkerLayers,
     compactMarkerUi,
     listings,
     markerListings,
+    onOpenAnalysis,
     onSelect,
     selectedMarkerId,
     status,
@@ -1508,11 +1582,6 @@ export function MapPanel({
     isCameraAnimatingRef.current = true;
     cameraAnimationRef.current.token = animationToken;
     cameraAnimationRef.current.phase = "animating";
-    window.setTimeout(() => {
-      if (cameraAnimationRef.current.token === animationToken) {
-        setSelectedMarkerId(null);
-      }
-    }, 0);
 
     const startedAt = performance.now();
 

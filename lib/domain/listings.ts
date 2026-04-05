@@ -56,6 +56,7 @@ export interface NormalizedListing {
   community: string;
   sourceUrl: string;
   pricePerSqm: number;
+  aiFitScore?: number;
   contactName?: string;
   locationSource: GeoSource;
   resolvedAddress?: string;
