@@ -18,22 +18,19 @@ interface AiInterpretation {
   cons: string[];
 }
 
-interface ListingPageSnapshot {
-  url: string;
-  title: string;
-  description: string;
-  excerpt: string;
-}
-
-const PAGE_CACHE_TTL_MS = 10 * 60 * 1000;
-const pageSnapshotCache = new Map<string, { expiresAt: number; payload: ListingPageSnapshot | null }>();
 const routeAnalysisCache = new Map<
   string,
   { expiresAt: number; payload: { routeContext: ListingRouteInsight[] } }
 >();
 const routeTargetCache = new Map<string, { expiresAt: number; payload: { lat: number; lng: number } | null }>();
+const selectedListingAnalysisCache = new Map<
+  string,
+  { expiresAt: number; payload: SelectedListingAnalysisResult }
+>();
 
 const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
+const SELECTED_ANALYSIS_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAP_REQUEST_TIMEOUT_MS = 4_500;
 const DEFAULT_ROUTE_TARGETS = [
   {
     id: "town_center",
@@ -62,7 +59,7 @@ function buildMeta(task: AiOutputMeta["task"], source: AiOutputMeta["source"]): 
   return {
     task,
     model: process.env.OPENAI_MODEL ?? "gpt-4.1-mini",
-    promptVersion: "2026-04-05.v2",
+    promptVersion: "2026-04-05.v3",
     generatedAt: new Date().toISOString(),
     source,
   };
@@ -115,92 +112,50 @@ function buildVerdict(score: number): PortfolioListingScore["verdict"] {
   return "watchlist";
 }
 
-function decodeHtml(value: string) {
-  return value
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+function createTimeoutSignal(timeoutMs: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    clear: () => clearTimeout(timer),
+  };
 }
 
-function sanitizePageText(html: string) {
-  return decodeHtml(
-    html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
+function getRemoteAiTimeoutMs() {
+  const value = Number(process.env.REMOTE_AI_TIMEOUT_MS ?? 5_000);
+  return Number.isFinite(value) && value > 0 ? value : 5_000;
 }
 
-function extractMeta(html: string, name: string) {
-  const pattern = new RegExp(
-    `<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']+)["'][^>]*>`,
-    "i",
-  );
-  return html.match(pattern)?.[1]?.trim() ?? "";
-}
-
-async function fetchListingPageSnapshot(url: string): Promise<ListingPageSnapshot | null> {
-  if (!url) {
-    return null;
-  }
-
-  const cached = pageSnapshotCache.get(url);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.payload;
-  }
+async function fetchJsonWithTimeout<T>(url: URL, init?: RequestInit, timeoutMs = MAP_REQUEST_TIMEOUT_MS) {
+  const { signal, clear } = createTimeoutSignal(timeoutMs);
 
   try {
     const response = await fetch(url, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
-      },
-      redirect: "follow",
+      ...init,
+      signal,
     });
 
     if (!response.ok) {
-      pageSnapshotCache.set(url, {
-        expiresAt: Date.now() + PAGE_CACHE_TTL_MS,
-        payload: null,
-      });
       return null;
     }
 
-    const html = await response.text();
-    const title = decodeHtml(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() ?? "");
-    const description =
-      extractMeta(html, "description") ||
-      extractMeta(html, "og:description") ||
-      extractMeta(html, "twitter:description");
-    const excerpt = sanitizePageText(html).slice(0, 900);
-
-    const payload = {
-      url,
-      title: title.slice(0, 180),
-      description: description.slice(0, 260),
-      excerpt,
-    };
-
-    pageSnapshotCache.set(url, {
-      expiresAt: Date.now() + PAGE_CACHE_TTL_MS,
-      payload,
-    });
-    return payload;
+    return (await response.json()) as T;
   } catch {
-    pageSnapshotCache.set(url, {
-      expiresAt: Date.now() + PAGE_CACHE_TTL_MS,
-      payload: null,
-    });
     return null;
+  } finally {
+    clear();
   }
+}
+
+function readNumeric(...values: Array<number | string | null | undefined>) {
+  for (const value of values) {
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  return 0;
 }
 
 function getAmapServerKey() {
@@ -226,11 +181,13 @@ async function geocodeRouteTarget(target: (typeof DEFAULT_ROUTE_TARGETS)[number]
   url.searchParams.set("city", "东阳市");
   url.searchParams.set("output", "JSON");
 
-  const response = await fetch(url, {
+  const geocodePayload = await fetchJsonWithTimeout<{
+    status?: string;
+    geocodes?: Array<{ location?: string }>;
+  }>(url, {
     headers: { Accept: "application/json" },
   });
-
-  if (!response.ok) {
+  if (!geocodePayload || geocodePayload.status !== "1") {
     routeTargetCache.set(cacheKey, {
       expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
       payload: null,
@@ -238,9 +195,6 @@ async function geocodeRouteTarget(target: (typeof DEFAULT_ROUTE_TARGETS)[number]
     return null;
   }
 
-  const geocodePayload = (await response.json()) as {
-    geocodes?: Array<{ location?: string }>;
-  };
   const location = geocodePayload.geocodes?.[0]?.location;
 
   if (!location) {
@@ -270,7 +224,7 @@ async function geocodeRouteTarget(target: (typeof DEFAULT_ROUTE_TARGETS)[number]
 }
 
 async function requestRoutePlan(input: {
-  mode: "walking" | "driving";
+  mode: "walking" | "driving" | "cycling";
   origin: { lat: number; lng: number };
   destination: { lat: number; lng: number };
 }): Promise<ListingRoutePlan | null> {
@@ -279,33 +233,51 @@ async function requestRoutePlan(input: {
     return null;
   }
 
-  const url = new URL(`https://restapi.amap.com/v5/direction/${input.mode}`);
+  const url = new URL(
+    input.mode === "driving"
+      ? "https://restapi.amap.com/v3/direction/driving"
+      : input.mode === "cycling"
+        ? "https://restapi.amap.com/v4/direction/bicycling"
+        : "https://restapi.amap.com/v3/direction/walking",
+  );
   url.searchParams.set("key", key);
   url.searchParams.set("origin", `${input.origin.lng},${input.origin.lat}`);
   url.searchParams.set("destination", `${input.destination.lng},${input.destination.lat}`);
+  url.searchParams.set("output", "JSON");
 
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    return null;
+  if (input.mode === "driving") {
+    url.searchParams.set("extensions", "base");
+    url.searchParams.set("strategy", "10");
   }
 
-  const payload = (await response.json()) as {
+  const payload = await fetchJsonWithTimeout<{
+    status?: string;
     route?: {
       paths?: Array<{
-        distance?: string;
-        duration?: string;
+        distance?: string | number;
+        duration?: string | number;
         cost?: {
-          duration?: string;
+          duration?: string | number;
         };
       }>;
     };
-  };
-  const bestPath = payload.route?.paths?.[0];
-  const distanceMeters = Number(bestPath?.distance ?? 0);
-  const durationSeconds = Number(bestPath?.duration ?? bestPath?.cost?.duration ?? 0);
+    data?: {
+      paths?: Array<{
+        distance?: string | number;
+        duration?: string | number;
+      }>;
+    };
+  }>(url, {
+    headers: { Accept: "application/json" },
+  });
+
+  if (!payload || (payload.status && payload.status !== "1")) {
+    return null;
+  }
+
+  const bestPath = payload.route?.paths?.[0] ?? payload.data?.paths?.[0];
+  const distanceMeters = readNumeric(bestPath?.distance);
+  const durationSeconds = readNumeric(bestPath?.duration, bestPath?.cost?.duration);
 
   if (!Number.isFinite(distanceMeters) || !Number.isFinite(durationSeconds) || distanceMeters <= 0) {
     return null;
@@ -520,7 +492,9 @@ async function requestOpenAiJson<T>({ prompt }: { prompt: string }): Promise<T |
   const baseUrl = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
   const enabled = process.env.ENABLE_REMOTE_AI === "true";
   const model = process.env.OPENAI_MODEL ?? "gpt-4.1-mini";
+  const enableWebSearch = process.env.ENABLE_REMOTE_AI_WEB_SEARCH === "true";
   const isDashscopeCompatible = /dashscope\.aliyuncs\.com\/compatible-mode\/v1\/?$/i.test(baseUrl);
+  const isOpenAiResponsesApi = /api\.openai\.com\/v1\/?$/i.test(baseUrl);
   const qwenPrompt = isDashscopeCompatible ? `${prompt}\n/no_think` : prompt;
 
   if (!enabled || !apiKey) {
@@ -528,45 +502,128 @@ async function requestOpenAiJson<T>({ prompt }: { prompt: string }): Promise<T |
   }
 
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: "system",
-            content:
-              "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
+    if (enableWebSearch && isOpenAiResponsesApi) {
+      const { signal, clear } = createTimeoutSignal(getRemoteAiTimeoutMs());
+      try {
+        const response = await fetch(`${baseUrl.replace(/\/$/, "")}/responses`, {
+          method: "POST",
+          signal,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
           },
-          {
-            role: "user",
-            content: qwenPrompt,
-          },
-        ],
-        response_format: { type: "json_object" },
-        max_tokens: 900,
-        extra_body: {
-          enable_thinking: false,
-          preserve_thinking: false,
-          thinking_budget: 0,
+          body: JSON.stringify({
+            model,
+            reasoning: { effort: "low" },
+            tools: [
+              {
+                type: "web_search",
+                search_context_size: "low",
+                user_location: {
+                  type: "approximate",
+                  country: "CN",
+                  region: "Zhejiang",
+                  city: "Dongyang",
+                  timezone: "Asia/Shanghai",
+                },
+              },
+            ],
+            tool_choice: "auto",
+            text: {
+              format: {
+                type: "json_object",
+              },
+            },
+            input: [
+              {
+                role: "system",
+                content: [
+                  {
+                    type: "input_text",
+                    text:
+                      "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
+                  },
+                ],
+              },
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "input_text",
+                    text: prompt,
+                  },
+                ],
+              },
+            ],
+          }),
+        });
+
+        if (!response.ok) {
+          return null;
+        }
+
+        const payload = (await response.json()) as {
+          output_text?: string;
+        };
+        if (!payload.output_text) {
+          return null;
+        }
+
+        return JSON.parse(payload.output_text) as T;
+      } finally {
+        clear();
+      }
+    }
+
+    const { signal, clear } = createTimeoutSignal(getRemoteAiTimeoutMs());
+    try {
+      const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
         },
-      }),
-    });
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                "你是专业租房决策助手。必须只输出合法 JSON，不要输出 Markdown、代码块或任何多余解释。",
+            },
+            {
+              role: "user",
+              content: qwenPrompt,
+            },
+          ],
+          enable_thinking: false,
+          thinking_budget: 0,
+          response_format: { type: "json_object" },
+          max_tokens: 700,
+          extra_body: {
+            enable_thinking: false,
+            preserve_thinking: false,
+            thinking_budget: 0,
+            enable_search: enableWebSearch,
+            search_context_size: "low",
+          },
+        }),
+      });
 
-    if (!response.ok) {
-      return null;
-    }
+      if (!response.ok) {
+        return null;
+      }
 
-    const payload = await response.json();
-    const outputText = payload.choices?.[0]?.message?.content;
-    if (!outputText) {
-      return null;
+      const payload = await response.json();
+      const outputText = payload.choices?.[0]?.message?.content;
+      if (!outputText) {
+        return null;
+      }
+      return JSON.parse(outputText) as T;
+    } finally {
+      clear();
     }
-    return JSON.parse(outputText) as T;
   } catch {
     return null;
   }
@@ -602,12 +659,28 @@ async function requestOpenAiInterpretation(listing: NormalizedListing): Promise<
 function buildRouteHighlights(routeContext: ListingRouteInsight[]) {
   return routeContext
     .map((route) => {
+      if (route.walking && route.cycling && route.driving) {
+        return `${route.targetName}步行约${route.walking.durationText}，骑行约${route.cycling.durationText}，驾车约${route.driving.durationText}。`;
+      }
+
+      if (route.walking && route.cycling) {
+        return `${route.targetName}步行约${route.walking.durationText}，骑行约${route.cycling.durationText}。`;
+      }
+
       if (route.walking && route.driving) {
         return `${route.targetName}步行约${route.walking.durationText}，驾车约${route.driving.durationText}。`;
       }
 
+      if (route.cycling && route.driving) {
+        return `${route.targetName}骑行约${route.cycling.durationText}，驾车约${route.driving.durationText}。`;
+      }
+
       if (route.walking) {
         return `${route.targetName}步行约${route.walking.durationText}，距离${route.walking.distanceText}。`;
+      }
+
+      if (route.cycling) {
+        return `${route.targetName}骑行约${route.cycling.durationText}，距离${route.cycling.distanceText}。`;
       }
 
       if (route.driving) {
@@ -628,8 +701,8 @@ function buildThinkingSteps(
       ? "先检查房源标题、地址、面积、楼层、电梯和付款方式这些结构化字段，确认基础信息是否足够做初判。"
       : "先检查房源结构化字段是否完整；如果基础字段缺口较大，结论就必须保守处理。";
   const locationStep = `再看房源坐标、解析地址和片区，确认它在${listing.region}里的实际落点，以及附近生活配套是否有支撑。`;
-  const routeStep = routeContext.some((item) => item.walking || item.driving)
-    ? "接着把房源到横店核心生活区和主要片区的步行、驾车时长拉出来，判断通勤和日常出行成本。"
+  const routeStep = routeContext.some((item) => item.walking || item.cycling || item.driving)
+    ? "接着把房源到横店核心生活区和主要片区的步行、骑行、驾车时长拉出来，判断通勤和日常出行成本。"
     : "路径规划结果不稳定，所以这一步只能先标记为待人工复核，避免把位置便利度判断得过满。";
   const decisionStep =
     listing.riskLevel === "high"
@@ -645,14 +718,19 @@ function buildFallbackSelectedListingAnalysis(
 ): SelectedListingAnalysisResult {
   const strengths: string[] = [];
   const risks: string[] = [];
+  const suspiciousLowPrice =
+    listing.price <= 700 || listing.pricePerSqm <= 12 || (listing.price <= 900 && listing.area >= 35);
 
-  if (listing.pricePerSqm <= 25) strengths.push("单价落在更友好的区间");
+  if (listing.pricePerSqm <= 25 && !suspiciousLowPrice) strengths.push("单价落在更友好的区间");
   if (listing.area >= 45) strengths.push("面积不算局促，容错更高");
   if (listing.isElevator) strengths.push("电梯条件对日常生活更友好");
   if (listing.paymentTerms === "月付") strengths.push("付款节奏更轻");
   if (listing.decoration && listing.decoration !== "未知") strengths.push(`装修信息标注为${listing.decoration}，比纯空白房源更容易初步判断`);
   if (listing.resolvedAddress || listing.nearbyPoi) strengths.push("地址和周边线索相对明确，便于结合地图判断通勤与生活便利度");
 
+  if (suspiciousLowPrice) {
+    risks.push("价格明显偏低，优先警惕虚假低价引流、隔断房、房况老旧或付款条件异常");
+  }
   if (!listing.address || !listing.resolvedAddress) risks.push("地址信息不够完整，实际落点和周边配套还要现场复核");
   if (!listing.isElevator && listing.floor.band === "high") risks.push("高层无电梯会放大日常上下楼成本");
   if (listing.riskLevel === "high") risks.push("系统风险等级偏高，看房时要逐项核验");
@@ -660,10 +738,13 @@ function buildFallbackSelectedListingAnalysis(
     risks.push(`付款方式为${listing.paymentTerms}，前期现金占用要提前算清`);
   }
   if (!listing.decoration || listing.decoration === "未知") risks.push("装修和配置字段不够清晰，实际居住品质需要靠现场确认");
+  if (!risks.length) {
+    risks.push("暂未发现明显硬伤，但仍要现场核对真实房况、采光噪音和付款细则");
+  }
 
   const routeHighlights = buildRouteHighlights(routeContext);
   const closestRoute = routeContext
-    .flatMap((route) => [route.walking, route.driving].filter(Boolean) as ListingRoutePlan[])
+    .flatMap((route) => [route.walking, route.cycling, route.driving].filter(Boolean) as ListingRoutePlan[])
     .sort((left, right) => left.durationSeconds - right.durationSeconds)[0];
 
   return {
@@ -674,11 +755,13 @@ function buildFallbackSelectedListingAnalysis(
           ? "价格可看但核验压力大"
           : "能看但更适合做备选",
     summary:
-      listing.score >= 82
+      suspiciousLowPrice
+        ? "这套房价格有吸引力，但不能直接按高性价比看待。低价背后更需要重点核对真实房况、付款条件和是否存在引流成分。"
+        : listing.score >= 82
         ? "这套房的基础条件比较均衡，适合放到优先看房名单。价格、面积和居住便利性没有明显短板。"
         : "这套房不是不能看，但更像要带着问题去验证的备选。是否值得优先，主要取决于现场房况和付款细节。",
     sourceInsight: [
-      `当前判断主要基于房源结构化字段，而不是网页正文。已知信息包括${listing.roomType || "户型未标注"}、${listing.area}㎡、${listing.floor.label}${listing.isElevator ? "、带电梯" : "、无电梯"}、${listing.paymentTerms || "付款方式待补充"}。`,
+      `已知信息包括${listing.roomType || "户型未标注"}、${listing.area}㎡、${listing.floor.label}${listing.isElevator ? "、带电梯" : "、无电梯"}、${listing.paymentTerms || "付款方式待补充"}。`,
       listing.aiSummary ? `房源摘要显示：${listing.aiSummary}` : "房源补充描述有限，说明页面之外仍有不少条件需要现场核验。",
     ].join(""),
     locationInsight: closestRoute
@@ -689,7 +772,9 @@ function buildFallbackSelectedListingAnalysis(
     strengths: strengths.slice(0, 3),
     risks: risks.slice(0, 3),
     recommendation:
-      listing.score >= 82
+      suspiciousLowPrice
+        ? "建议带着避坑心态去核验，重点确认是否真房真价、是否整租、付款规则、采光噪音和屋内实际配置。只有这些都过关，再考虑提升优先级。"
+        : listing.score >= 82
         ? "建议优先约看，重点核对采光、噪音、真实楼层状态，并现场确认付款细则、家电配置和周边实际通勤时间。"
         : "建议放入第二梯队，只有在现场确认房况和付款规则都过关后，再提升优先级。",
     routeContext,
@@ -703,6 +788,19 @@ export async function generateSelectedListingAnalysis(
     onProgress?: (update: SelectedListingAnalysisProgress) => void;
   },
 ): Promise<SelectedListingAnalysisResult> {
+  const analysisCacheKey = `selected-listing:${listing.id}:${listing.lat},${listing.lng}:${listing.score}`;
+  const cachedAnalysis = selectedListingAnalysisCache.get(analysisCacheKey);
+
+  if (cachedAnalysis && cachedAnalysis.expiresAt > Date.now()) {
+    emitSelectedListingProgress(options?.onProgress, {
+      stage: "finalize",
+      progress: 100,
+      label: "整理分析结果",
+      detail: "已命中分析缓存。",
+    });
+    return cachedAnalysis.payload;
+  }
+
   emitSelectedListingProgress(options?.onProgress, {
     stage: "page",
     progress: 8,
@@ -740,20 +838,25 @@ export async function generateSelectedListingAnalysis(
       : await Promise.all(
           DEFAULT_ROUTE_TARGETS.map(async (target, index) => {
             const destination = await geocodeRouteTarget(target);
-            const walking = destination
-              ? await requestRoutePlan({
-                  mode: "walking",
-                  origin: { lat: listing.lat, lng: listing.lng },
-                  destination,
-                })
-              : null;
-            const driving = destination
-              ? await requestRoutePlan({
-                  mode: "driving",
-                  origin: { lat: listing.lat, lng: listing.lng },
-                  destination,
-                })
-              : null;
+            const [walking, cycling, driving] = destination
+              ? await Promise.all([
+                  requestRoutePlan({
+                    mode: "walking",
+                    origin: { lat: listing.lat, lng: listing.lng },
+                    destination,
+                  }),
+                  requestRoutePlan({
+                    mode: "cycling",
+                    origin: { lat: listing.lat, lng: listing.lng },
+                    destination,
+                  }),
+                  requestRoutePlan({
+                    mode: "driving",
+                    origin: { lat: listing.lat, lng: listing.lng },
+                    destination,
+                  }),
+                ])
+              : [null, null];
 
             emitSelectedListingProgress(options?.onProgress, {
               stage: "route",
@@ -768,6 +871,7 @@ export async function generateSelectedListingAnalysis(
               targetAddress: target.address,
               rationale: target.rationale,
               walking,
+              cycling,
               driving,
             } satisfies ListingRouteInsight;
           }),
@@ -804,6 +908,10 @@ export async function generateSelectedListingAnalysis(
   });
 
   if (!remote) {
+    selectedListingAnalysisCache.set(analysisCacheKey, {
+      expiresAt: Date.now() + SELECTED_ANALYSIS_CACHE_TTL_MS,
+      payload: fallback,
+    });
     emitSelectedListingProgress(options?.onProgress, {
       stage: "finalize",
       progress: 100,
@@ -819,17 +927,34 @@ export async function generateSelectedListingAnalysis(
     sourceInsight: String(remote.sourceInsight ?? fallback.sourceInsight),
     locationInsight: String(remote.locationInsight ?? fallback.locationInsight),
     thinkingSteps: Array.isArray(remote.thinkingSteps)
-      ? remote.thinkingSteps.slice(0, 4).map(String)
+      ? (remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean).length
+          ? remote.thinkingSteps.slice(0, 4).map(String).filter(Boolean)
+          : fallback.thinkingSteps)
       : fallback.thinkingSteps,
     routeHighlights: Array.isArray(remote.routeHighlights)
-      ? remote.routeHighlights.slice(0, 5).map(String)
+      ? (remote.routeHighlights.slice(0, 5).map(String).filter(Boolean).length
+          ? remote.routeHighlights.slice(0, 5).map(String).filter(Boolean)
+          : fallback.routeHighlights)
       : fallback.routeHighlights,
-    strengths: Array.isArray(remote.strengths) ? remote.strengths.slice(0, 3).map(String) : fallback.strengths,
-    risks: Array.isArray(remote.risks) ? remote.risks.slice(0, 3).map(String) : fallback.risks,
+    strengths: Array.isArray(remote.strengths)
+      ? (remote.strengths.slice(0, 3).map(String).filter(Boolean).length
+          ? remote.strengths.slice(0, 3).map(String).filter(Boolean)
+          : fallback.strengths)
+      : fallback.strengths,
+    risks: Array.isArray(remote.risks)
+      ? (remote.risks.slice(0, 3).map(String).filter(Boolean).length
+          ? remote.risks.slice(0, 3).map(String).filter(Boolean)
+          : fallback.risks)
+      : fallback.risks,
     recommendation: String(remote.recommendation ?? fallback.recommendation),
     routeContext,
     meta: buildMeta("analyze_selected_listing", "remote"),
   };
+
+  selectedListingAnalysisCache.set(analysisCacheKey, {
+    expiresAt: Date.now() + SELECTED_ANALYSIS_CACHE_TTL_MS,
+    payload: result,
+  });
 
   emitSelectedListingProgress(options?.onProgress, {
     stage: "finalize",
@@ -867,14 +992,6 @@ export async function generatePortfolioAnalysis(
     .map((item) => listingById.get(item.listingId))
     .filter(Boolean) as NormalizedListing[];
 
-  const pageSnapshots = await Promise.all(
-    candidateListings.map(async (listing) => ({
-      listingId: listing.id,
-      page: await fetchListingPageSnapshot(listing.sourceUrl),
-    })),
-  );
-  const pageMap = new Map(pageSnapshots.map((item) => [item.listingId, item.page]));
-
   const sample = candidateListings.map((listing) => ({
     id: listing.id,
     title: listing.title,
@@ -894,22 +1011,27 @@ export async function generatePortfolioAnalysis(
     fallbackReason: fallbackScoreMap.get(listing.id)?.reason ?? "",
     existingSummary: listing.aiSummary,
     notes: listing.scoreBreakdown.notes.slice(0, 3),
-    pageSnapshot: pageMap.get(listing.id),
+    publicClues: {
+      sourceUrl: listing.sourceUrl,
+      nearbyPoi: listing.nearbyPoi,
+      resolvedAddress: listing.resolvedAddress,
+    },
   }));
 
   const prompt = [
     "你是专业租房分析师，需要帮助用户在横店房源中选房。",
-    "你会看到结构化字段和部分房源原始平台页面提取文本。",
+    "你会看到房源结构化字段、系统已有摘要，以及少量公开线索。",
     "请返回 JSON，字段必须完整：summary, marketSignals, selectionStrategy, budgetAdvice, listingScores, shortlist, regionInsights, riskChecks。",
     "约束：",
     "1. listingScores 只针对 candidateListings 里的房源返回，字段为 listingId, fitScore, verdict, reason, pageSignals。",
     "2. fitScore 是 0-100 的整数，代表当前筛选语境下的推荐强度。",
     "3. verdict 只能是 strong_match, good_option, watchlist。",
     "4. 评分必须综合价格、面积、付款方式、电梯/楼层、风险提示、页面文本透露出的真实条件和信息完整度。",
-    "5. 如果页面文本出现信息稀缺、营销话术重、关键条件模糊，要降分并写进 pageSignals 或 riskChecks。",
+    "5. 如果结构化字段稀缺、描述含糊、公开线索不足，或价格/面积/付款方式明显异常，要降分并写进 pageSignals 或 riskChecks。",
     "6. shortlist 最多 5 套，字段为 listingId, fitScore, verdict, reason, cautions。",
     "7. regionInsights 最多 4 个，字段为 region, summary, opportunity, caution。",
     "8. 所有内容必须是简体中文，不要输出 Markdown。",
+    "9. 不要假装完整看过平台网页正文；优先依据结构化字段做判断，必要时结合已有公开线索和提供商联网搜索补充常识级信息。",
     JSON.stringify(
       {
         aggregate: {

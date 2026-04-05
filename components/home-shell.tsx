@@ -104,6 +104,27 @@ function getListRowHeight(density: ListDensity) {
   return density === "compact" ? 108 : 128;
 }
 
+function getListingCardSummary(
+  listing: NormalizedListing,
+  cachedAnalysis?: SelectedListingAnalysisResult | null,
+) {
+  const title = cachedAnalysis?.title?.trim();
+  if (title) {
+    return title;
+  }
+
+  const summary = cachedAnalysis?.summary?.trim();
+  if (summary) {
+    const firstSentence = summary.split(/[。！？]/)[0]?.trim();
+    if (firstSentence) {
+      return firstSentence;
+    }
+    return summary;
+  }
+
+  return listing.aiSummary;
+}
+
 function reorderDockCards(
   order: DesktopDockCardKey[],
   source: DesktopDockCardKey,
@@ -171,8 +192,8 @@ function SelectedListingAnalysisPanel({
   const loadingSteps = [
     {
       stage: "page",
-      label: "读取平台页面摘要",
-      status: "抓取链接页面与字段线索",
+      label: "房源信息基础分析",
+      status: "整理结构化字段并建立基础判断",
       start: 0,
       end: 24,
     },
@@ -186,7 +207,7 @@ function SelectedListingAnalysisPanel({
     {
       stage: "route",
       label: "拉取高德路径规划结果",
-      status: "计算通勤与生活路径成本",
+      status: "计算步行、骑行和驾车的出行成本",
       start: 42,
       end: 78,
     },
@@ -246,7 +267,7 @@ function SelectedListingAnalysisPanel({
           正在生成 AI 分析
         </p>
         <p className="mt-2 text-[14px] leading-6 text-[#54675d] sm:text-[15px]">
-          正在结合平台信息、地理位置和高德路径规划生成判断…
+          正在结合结构化字段、地理位置和高德路径规划生成判断…
         </p>
         <div className="mt-4 rounded-[18px] border border-[#dbe4dc] bg-white px-4 py-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -356,34 +377,15 @@ function SelectedListingAnalysisPanel({
     return null;
   }
 
-  const summaryStats = [
-    { label: "信号源", value: analysis.meta.source === "remote" ? "在线模型" : "本地兜底" },
-    { label: "判断步骤", value: `${analysis.thinkingSteps.length || 1}` },
-    { label: "路径节点", value: `${analysis.routeHighlights.length}` },
-    { label: "风险项", value: `${analysis.risks.length}` },
-  ];
-
   const completedSteps = [
     {
       key: "page",
-      label: "读取平台页面摘要",
-      status: "已完成平台信息提取",
+      label: "房源信息基础分析",
+      status: "已完成基础字段判断",
       content: (
-        <div className="space-y-3">
-          <div className="rounded-[14px] bg-[#f6f8f5] px-3 py-3">
-            <p className="text-[12px] font-semibold text-[#274739]">平台线索</p>
-            <p className="mt-1 text-[14px] leading-6 text-[#53665c]">{analysis.sourceInsight}</p>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {summaryStats.slice(0, 2).map((item) => (
-              <div className="rounded-[14px] bg-[#f8faf7] px-3 py-3" key={item.label}>
-                <p className="text-[10px] font-semibold tracking-[0.14em] text-[#7b8a82] uppercase">
-                  {item.label}
-                </p>
-                <p className="mt-1 text-[14px] font-semibold text-[#17362a]">{item.value}</p>
-              </div>
-            ))}
-          </div>
+        <div className="rounded-[14px] bg-[#f6f8f5] px-3 py-3">
+          <p className="text-[12px] font-semibold text-[#274739]">基础分析</p>
+          <p className="mt-1 text-[14px] leading-6 text-[#53665c]">{analysis.sourceInsight}</p>
         </div>
       ),
     },
@@ -420,6 +422,7 @@ function SelectedListingAnalysisPanel({
                     <p className="text-[13px] font-semibold text-[#17362a]">{item.targetName}</p>
                     <div className="flex flex-wrap gap-2 text-[11px] text-[#496454]">
                       {item.walking ? <span>步行 {item.walking.durationText}</span> : null}
+                      {item.cycling ? <span>骑行 {item.cycling.durationText}</span> : null}
                       {item.driving ? <span>驾车 {item.driving.durationText}</span> : null}
                     </div>
                   </div>
@@ -508,7 +511,7 @@ function SelectedListingAnalysisPanel({
         AI 分析已完成
       </p>
       <p className="mt-2 text-[14px] leading-6 text-[#54675d] sm:text-[15px]">
-        已结合平台信息、地理位置和高德路径规划整理出最终判断。
+        已结合结构化字段、公开线索、地理位置和高德路径规划整理出最终判断。
       </p>
       <div className="mt-4 rounded-[18px] border border-[#dbe4dc] bg-white px-4 py-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -626,7 +629,6 @@ function FilterControls({
   isLoading,
   filteredCount,
   serverCount,
-  onClearSelection,
   onResetFilters,
   compact = false,
 }: {
@@ -652,7 +654,6 @@ function FilterControls({
   isLoading: boolean;
   filteredCount: number;
   serverCount: number;
-  onClearSelection: () => void;
   onResetFilters: () => void;
   compact?: boolean;
 }) {
@@ -747,15 +748,6 @@ function FilterControls({
           {isLoading ? "正在查询…" : `筛后 ${filteredCount} 套 / 返回 ${serverCount} 套`}
         </span>
         <div className="flex items-center gap-2">
-          <button
-            className={`rounded-full border border-[#d6ddd3] font-medium text-[#274236] ${
-              compact ? "px-3 py-1.5 text-[11px]" : "px-3 py-1.5 text-[12px]"
-            }`}
-            onClick={onClearSelection}
-            type="button"
-          >
-            取消选中
-          </button>
           <button
             className={`rounded-full bg-[#17362a] font-medium text-white ${
               compact ? "px-3 py-1.5 text-[11px]" : "px-3 py-1.5 text-[12px]"
@@ -1094,6 +1086,7 @@ function AnalysisControls({
   onSelectListing,
   selectedId,
   analysisPayload,
+  analysisLoading,
   analysisError,
 }: {
   listings: NormalizedListing[];
@@ -1105,6 +1098,7 @@ function AnalysisControls({
   onSelectListing?: (id: string) => void;
   selectedId?: string | null;
   analysisPayload?: PortfolioAnalysisResult | null;
+  analysisLoading?: boolean;
   analysisError?: string | null;
 }) {
   const listingMap = useMemo(
@@ -1461,11 +1455,15 @@ function AnalysisControls({
           选房驾驶舱
         </p>
         <p className="mt-2 text-lg font-semibold">
-          {resolvedAiAnalysis?.summary ?? "先看市场基线，再缩小到值得实勘的房源。"}
+          {analysisLoading
+            ? "正在根据当前筛选结果重新分析…"
+            : resolvedAiAnalysis?.summary ?? "先看市场基线，再缩小到值得实勘的房源。"}
         </p>
         <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-white/70">
           <span className="rounded-full bg-white/10 px-2.5 py-1">
-            {resolvedAiAnalysis?.meta.source === "remote"
+            {analysisLoading
+              ? "AI 正在重算当前筛选结果"
+              : resolvedAiAnalysis?.meta.source === "remote"
                 ? `AI 在线分析 · ${resolvedAiAnalysis.meta.model}`
                 : resolvedAiAnalysis?.meta.source === "fallback"
                   ? "本地兜底分析"
@@ -1881,9 +1879,13 @@ export function HomeShell({
   const [desktopDraggingCard, setDesktopDraggingCard] = useState<DesktopDockCardKey | null>(null);
   const [desktopDropTarget, setDesktopDropTarget] = useState<DesktopDockCardKey | null>(null);
   const [listingAnalysis, setListingAnalysis] = useState<PortfolioAnalysisResult | null>(null);
+  const [listingAnalysisLoading, setListingAnalysisLoading] = useState(false);
   const [listingAnalysisError, setListingAnalysisError] = useState<string | null>(null);
   const [selectedListingAnalysis, setSelectedListingAnalysis] =
     useState<SelectedListingAnalysisResult | null>(null);
+  const [selectedListingAnalysisCache, setSelectedListingAnalysisCache] = useState<
+    Record<string, SelectedListingAnalysisResult>
+  >({});
   const [selectedListingAnalysisError, setSelectedListingAnalysisError] = useState<string | null>(null);
   const [selectedListingAnalysisLoading, setSelectedListingAnalysisLoading] = useState(false);
   const [selectedListingAnalysisProgress, setSelectedListingAnalysisProgress] =
@@ -1951,13 +1953,14 @@ export function HomeShell({
         .map((listing) => ({
           ...listing,
           aiFitScore: listingAnalysisScoreMap.get(listing.id) ?? listing.aiFitScore ?? undefined,
+          aiSummary: getListingCardSummary(listing, selectedListingAnalysisCache[listing.id]),
         }))
         .sort((left, right) => {
           const scoreGap = getListingFitScore(right) - getListingFitScore(left);
           if (scoreGap !== 0) return scoreGap;
           return left.price - right.price;
         }),
-    [filteredListings, listingAnalysisScoreMap],
+    [filteredListings, listingAnalysisScoreMap, selectedListingAnalysisCache],
   );
   const deferredFilteredListings = useDeferredValue(rankedFilteredListings);
   const selectedListing =
@@ -2041,19 +2044,24 @@ export function HomeShell({
 
   const handleOpenListingAnalysis = useCallback(
     (listingId: string) => {
-      setSelectedListingAnalysis(null);
+      const cached = selectedListingAnalysisCache[listingId] ?? null;
+      setSelectedListingAnalysis(cached);
       setSelectedListingAnalysisError(null);
-      setSelectedListingAnalysisLoading(true);
-      setSelectedListingAnalysisProgress({
-        stage: "page",
-        progress: 3,
-        label: "初始化分析任务",
-        detail: "已收到请求，准备开始分析。",
-      });
+      setSelectedListingAnalysisLoading(!cached);
+      setSelectedListingAnalysisProgress(
+        cached
+          ? null
+          : {
+              stage: "page",
+              progress: 3,
+              label: "初始化分析任务",
+              detail: "已收到请求，准备开始分析。",
+            },
+      );
       handleSelectListing(listingId);
       setHandoffListingId(listingId);
     },
-    [handleSelectListing],
+    [handleSelectListing, selectedListingAnalysisCache],
   );
 
   const fetchListings = useCallback(
@@ -2120,10 +2128,16 @@ export function HomeShell({
 
   useEffect(() => {
     if (!filteredListings.length) {
+      setListingAnalysis(null);
+      setListingAnalysisError(null);
+      setListingAnalysisLoading(false);
       return;
     }
 
     const controller = new AbortController();
+    setListingAnalysis(null);
+    setListingAnalysisError(null);
+    setListingAnalysisLoading(true);
 
     void fetch("/api/analysis", {
       method: "POST",
@@ -2153,6 +2167,13 @@ export function HomeShell({
 
         console.error("Failed to load AI fit scores", error);
         setListingAnalysisError("AI 分析暂时不可用，先展示改进后的本地评分。");
+      })
+      .finally(() => {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setListingAnalysisLoading(false);
       });
 
     return () => controller.abort();
@@ -2160,6 +2181,15 @@ export function HomeShell({
 
   useEffect(() => {
     if (!selectedListing || !handoffOpen) {
+      return;
+    }
+
+    const cachedAnalysis = selectedListingAnalysisCache[selectedListing.id];
+    if (cachedAnalysis) {
+      setSelectedListingAnalysis(cachedAnalysis);
+      setSelectedListingAnalysisProgress(null);
+      setSelectedListingAnalysisError(null);
+      setSelectedListingAnalysisLoading(false);
       return;
     }
 
@@ -2220,7 +2250,12 @@ export function HomeShell({
             }
 
             if (event === "result") {
-              setSelectedListingAnalysis(data as SelectedListingAnalysisResult);
+              const analysis = data as SelectedListingAnalysisResult;
+              setSelectedListingAnalysis(analysis);
+              setSelectedListingAnalysisCache((current) => ({
+                ...current,
+                [selectedListing.id]: analysis,
+              }));
               setSelectedListingAnalysisProgress({
                 stage: "finalize",
                 progress: 100,
@@ -2253,7 +2288,7 @@ export function HomeShell({
     })();
 
     return () => controller.abort();
-  }, [handoffOpen, selectedListing]);
+  }, [handoffOpen, selectedListing, selectedListingAnalysisCache]);
 
   const handleViewportChange = useCallback(
     (nextBounds: typeof bounds) => {
@@ -2446,7 +2481,6 @@ export function HomeShell({
             filteredCount={filteredListings.length}
             floorBandFilter={floorBandFilter}
             isLoading={isLoading}
-            onClearSelection={() => handleSelectListing(null)}
             onResetFilters={resetFilters}
             orientationFilter={orientationFilter}
             orientationOptions={orientationOptions}
@@ -2474,6 +2508,7 @@ export function HomeShell({
         <div className="ios-panel-enter min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 scrollbar-none">
           <AnalysisControls
             analysisError={listingAnalysisError}
+            analysisLoading={listingAnalysisLoading}
             analysisPayload={listingAnalysis}
             heatmapMetric={heatmapMetric}
             listings={deferredFilteredListings}
@@ -2534,7 +2569,6 @@ export function HomeShell({
             filteredCount={filteredListings.length}
             floorBandFilter={floorBandFilter}
             isLoading={isLoading}
-            onClearSelection={() => handleSelectListing(null)}
             onResetFilters={resetFilters}
             orientationFilter={orientationFilter}
             orientationOptions={orientationOptions}
@@ -2568,6 +2602,7 @@ export function HomeShell({
         <div className="max-h-[min(72vh,920px)] overflow-y-auto px-4 pb-4 pt-1 scrollbar-none">
           <AnalysisControls
             analysisError={listingAnalysisError}
+            analysisLoading={listingAnalysisLoading}
             analysisPayload={listingAnalysis}
             heatmapMetric={heatmapMetric}
             listings={deferredFilteredListings}
@@ -2850,9 +2885,6 @@ export function HomeShell({
                     <p className="mt-2 text-base font-semibold text-[#17362a] sm:text-lg">
                       去原平台查看完整信息
                     </p>
-                    <p className="mt-2 text-[13px] leading-5 text-[#5d6d64] sm:text-sm sm:leading-6">
-                      目标平台通常会阻止站内嵌入预览，所以这里改成稳定的跳转引导。打开后可以继续查看图片、联系方式和最新状态。
-                    </p>
                     <div className="mt-3 rounded-[16px] bg-[#eff4ef] px-3 py-3 sm:mt-4 sm:rounded-[18px] sm:px-4">
                       <p className="text-sm font-semibold text-[#17362a]">
                         {selectedListing.title}
@@ -3056,9 +3088,6 @@ export function HomeShell({
                   <div className="mt-4 rounded-[24px] border border-[#dce4da] bg-white/78 p-5">
                     <p className="text-lg font-semibold text-[#17362a]">
                       去原平台查看完整信息
-                    </p>
-                    <p className="mt-2 text-sm leading-6 text-[#5d6d64]">
-                      原平台通常会阻止 iframe 预览，所以这里改成稳定的跳转引导。打开后可以查看图片、联系方式和最新状态。
                     </p>
                     <div className="mt-4 rounded-[18px] bg-[#eff4ef] px-4 py-3">
                       <p className="text-sm font-semibold text-[#17362a]">

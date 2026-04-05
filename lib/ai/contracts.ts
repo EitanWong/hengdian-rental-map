@@ -110,7 +110,7 @@ export interface PortfolioAnalysisResult {
 }
 
 export interface ListingRoutePlan {
-  mode: "walking" | "driving";
+  mode: "walking" | "driving" | "cycling";
   distanceMeters: number;
   durationSeconds: number;
   distanceText: string;
@@ -124,6 +124,7 @@ export interface ListingRouteInsight {
   rationale: string;
   walking: ListingRoutePlan | null;
   driving: ListingRoutePlan | null;
+  cycling: ListingRoutePlan | null;
 }
 
 export interface SelectedListingAnalysisResult {

@@ -201259,61 +201259,6 @@
     ]
   },
   {
-    "id": "a035e2cfa595-4",
-    "title": "你要找的页面不在这个星球上！",
-    "price": 900,
-    "area": 25,
-    "region": "位置待确认",
-    "address": "来自个人房源",
-    "lat": 29.161602,
-    "lng": 120.330737,
-    "floor": {
-      "raw": "待确认",
-      "label": "楼层待确认",
-      "band": "unknown",
-      "level": null,
-      "totalFloors": null
-    },
-    "orientation": "朝向待确认",
-    "isElevator": false,
-    "decoration": "待确认",
-    "paymentTerms": "待确认",
-    "roomType": "1室",
-    "community": "来自个人房源",
-    "sourceUrl": "https://dongyang.58.com/zufang/86553631686108x.shtml",
-    "pricePerSqm": 36,
-    "contactName": "源",
-    "locationSource": "cache",
-    "resolvedAddress": "来自个人房源 来自个人房源 位置待确认 横店镇 东阳市 浙江省 (approximate)",
-    "score": 55,
-    "riskLevel": "medium",
-    "scoreBreakdown": {
-      "base": 66,
-      "price": 10,
-      "pricePerSqm": -1,
-      "area": -8,
-      "elevator": -6,
-      "floor": -1,
-      "decoration": -2,
-      "orientation": 0,
-      "paymentTerms": -3,
-      "risk": 0,
-      "notes": [
-        "付款方式信息不完整",
-        "面积偏紧凑"
-      ],
-      "final": 55
-    },
-    "tags": [
-      "空间偏小"
-    ],
-    "aiSummary": "住得下，但空间会比照片更紧。",
-    "pros": [],
-    "cons": [
-      "实际空间会偏紧"
-    ]
-  },
-  {
     "id": "4479388249119758",
     "title": "骆家塘一室一厅可押一付一浙师大两公里内",
     "price": 1199,
